@@ -1,0 +1,10 @@
+name: book-randomiser
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - pywebview>=5.3
+      - pillow  # only used to draw the app icon at install time
+      - pytest

@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "book-randomiser"
+version = "1.0.0"
+description = "Spin a wheel to choose the next book to read"
+requires-python = ">=3.11"
+dependencies = ["pywebview>=5.3"]
+
+[project.scripts]
+book-randomiser = "book_randomiser.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+book_randomiser = ["ui/*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
