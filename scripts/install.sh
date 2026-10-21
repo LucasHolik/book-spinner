@@ -32,7 +32,7 @@ PY="$("$CONDA" run -n "$ENV_NAME" python -c 'import sys; print(sys.executable)')
 echo "→ Installing Book Randomiser into the env…"
 "$PY" -m pip install -q --upgrade "$REPO"
 
-echo "→ Building $APP…"
+echo "→ Building ${APP}…"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
