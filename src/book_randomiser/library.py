@@ -4,8 +4,8 @@
     lib.snapshot()              -> {"spinner": [...], "history": [...]}
     lib.add(title, author)      -> book dict (raises DuplicateBook)
     lib.import_goodreads(text)  -> ImportSummary
-    lib.pick()                  -> the chosen book, now moved to history
-    lib.reroll(book_id)         -> puts that pick back, picks a different book
+    lib.pick(exclude_id)        -> a random book from the spinner (changes nothing)
+    lib.keep(book_id)           -> she's reading it: moves it to history
     lib.put_back(book_id)       -> moves a book from history back onto the spinner
     lib.remove(book_id)         -> deletes a book from either list
     lib.cover(book_id)          -> cover image URL ("" if none), cached
@@ -158,24 +158,35 @@ class Library:
             self._save()
         return ImportSummary(**counts)
 
-    def pick(self) -> dict:
+    def pick(self, exclude_id: str | None = None) -> dict:
+        """Choose a book at random. Nothing moves until keep() is called."""
         with self._lock:
             if not self._spinner:
                 raise LibraryError("There are no books on the wheel yet.")
-            return self._pick_from(self._spinner)
+            choices = [b for b in self._spinner if b.id != exclude_id]
+            if not choices:
+                raise LibraryError("That’s the only book on the wheel!")
+            return asdict(self._rng.choice(choices))
 
-    def reroll(self, rejected_id: str) -> dict:
-        """Put a just-picked book back and pick a different one."""
+    def keep(self, book_id: str) -> dict:
+        """She's chosen to read this one: move it off the wheel into history."""
         with self._lock:
-            if not self._spinner:
-                raise LibraryError("That was the only book on the wheel!")
-            choices = list(self._spinner)  # snapshot before the rejected book returns
-            self._put_back(rejected_id)
-            return self._pick_from(choices)
+            book = _by_id(self._spinner, book_id)
+            if book is None:
+                raise LibraryError("That book isn't on the wheel any more.")
+            self._spinner.remove(book)
+            self._to_history(book, PICKED)
+            self._save()
+            return asdict(book)
 
     def put_back(self, book_id: str) -> dict:
         with self._lock:
-            book = self._put_back(book_id)
+            book = _by_id(self._history, book_id)
+            if book is None:
+                raise LibraryError("That book isn't in the already-picked list.")
+            self._history.remove(book)
+            book.picked_on = book.reason = ""
+            self._spinner.append(book)
             self._save()
             return asdict(book)
 
@@ -207,22 +218,6 @@ class Library:
         return url
 
     # ----- internals ---------------------------------------------------------
-
-    def _pick_from(self, choices: list[Book]) -> dict:
-        book = self._rng.choice(choices)
-        self._spinner.remove(book)
-        self._to_history(book, PICKED)
-        self._save()
-        return asdict(book)
-
-    def _put_back(self, book_id: str) -> Book:
-        book = _by_id(self._history, book_id)
-        if book is None:
-            raise LibraryError("That book isn't in the already-picked list.")
-        self._history.remove(book)
-        book.picked_on = book.reason = ""
-        self._spinner.append(book)
-        return book
 
     def _to_history(self, book: Book, reason: str, on: str | None = None) -> None:
         book.picked_on = date.today().isoformat() if on is None else on

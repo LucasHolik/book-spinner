@@ -7,10 +7,12 @@ wheel, spin it, and read whatever it lands on.
 - **Import from Goodreads**: "Want to read" books go on the wheel, and books
   marked **Read** go straight to *Already picked*, so they never come up.
   Import again whenever you like: books already in the app are skipped.
-- **Spin the wheel** to pick a book. It moves to *Already picked*, so it can't
-  come up again, and later imports won't put it back either.
-- Not feeling it? **Spin again** puts the book back and picks another.
-  **Put it back on the wheel** (↩︎ in the *Already picked* list) undoes a pick.
+- **Spin the wheel** to pick a book. Only when you click **Yay, I'll read it!**
+  does it move to *Already picked*, so it can't come up again and later imports
+  won't put it back either.
+- Not feeling it? **Spin again** picks a different book, and **Not now** just
+  closes the card. Either way the book stays on the wheel. To undo a pick, use
+  ↩︎ in the *Already picked* list.
 - Covers come from [Open Library](https://openlibrary.org) automatically.
 
 ## Getting your Goodreads list

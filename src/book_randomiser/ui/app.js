@@ -8,7 +8,6 @@ const ui = {
   query: "",
   current: null, // book shown in the result card
   covers: new Map(), // id -> url ("" = none)
-  holdWheel: false,
 };
 
 const wheel = createWheel($("#wheel"), {
@@ -44,7 +43,7 @@ function setState(state) {
   for (const b of [...state.spinner, ...state.history]) {
     if (b.cover_url !== null && !ui.covers.has(b.id)) ui.covers.set(b.id, b.cover_url);
   }
-  if (!ui.holdWheel) wheel.setBooks(state.spinner);
+  if (!wheel.isSpinning()) wheel.setBooks(state.spinner);
   render();
 }
 
@@ -216,20 +215,13 @@ function hash(s) {
 
 // ----- spinning ----------------------------------------------------------------
 
-async function spin(method = "pick", ...args) {
+async function spin(excludeId) {
   if (wheel.isSpinning()) return;
-  // Keep the wheel showing the books it spins through (the pick is still on
-  // it) until the result card is closed, even though the state has moved on.
-  // A re-roll spins through the books left after the rejected pick.
-  if (method === "reroll") wheel.setBooks(ui.state.spinner);
-  ui.holdWheel = true;
-  const res = await call(method, ...args);
-  if (!res) {
-    ui.holdWheel = false;
-    return;
-  }
-  $("#spin").disabled = true;
+  // Picking only chooses a book; nothing moves until she says she'll read it.
+  const res = await call("pick", excludeId);
+  if (!res) return;
   hideResult();
+  $("#spin").disabled = true;
   await wheel.spinTo(res.book.id);
   showResult(res.book);
 }
@@ -243,7 +235,7 @@ function showResult(book) {
   const cover = $("#result-cover");
   paintCover(cover, book);
   if (!ui.covers.has(book.id)) loadCover(book.id);
-  $("#result-reroll").disabled = ui.state.spinner.length === 0;
+  $("#result-reroll").disabled = ui.state.spinner.length < 2;
   $("#result").hidden = false;
   $("#result-keep").focus();
   confetti();
@@ -256,27 +248,21 @@ function hideResult() {
 function closeResult() {
   hideResult();
   ui.current = null;
-  ui.holdWheel = false;
-  wheel.setBooks(ui.state.spinner);
   render();
 }
 
-$("#spin").addEventListener("click", () => spin("pick"));
-$("#result-keep").addEventListener("click", () => {
+$("#spin").addEventListener("click", () => spin());
+$("#result-keep").addEventListener("click", async () => {
   const book = ui.current;
-  closeResult();
-  if (book) toast(`Enjoy “${book.title}”! It’s saved in Already picked.`);
-});
-$("#result-reroll").addEventListener("click", () => {
-  if (ui.current) spin("reroll", ui.current.id);
-});
-$("#result-putback").addEventListener("click", async () => {
-  const book = ui.current;
-  if (book && (await call("put_back", book.id))) {
+  if (book && (await call("keep", book.id))) {
     closeResult();
-    toast(`“${book.title}” is back on the wheel.`);
+    toast(`Enjoy “${book.title}”! It’s saved in Already picked.`);
   }
 });
+$("#result-reroll").addEventListener("click", () => {
+  if (ui.current) spin(ui.current.id);
+});
+$("#result-close").addEventListener("click", closeResult);
 
 // ----- confetti ----------------------------------------------------------------
 
@@ -391,7 +377,7 @@ document.querySelectorAll("[data-close]").forEach((b) =>
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (!$("#import").hidden) $("#import").hidden = true;
-  else if (!$("#result").hidden && !wheel.isSpinning()) $("#result-keep").click();
+  else if (!$("#result").hidden && !wheel.isSpinning()) closeResult();
 });
 
 // Drag & drop a CSV anywhere on the window.

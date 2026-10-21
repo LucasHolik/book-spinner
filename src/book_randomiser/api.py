@@ -62,12 +62,12 @@ class Api:
         return {"summary": asdict(self._lib.import_goodreads(csv_text))}
 
     @_reply
-    def pick(self):
-        return {"book": self._lib.pick()}
+    def pick(self, exclude_id=None):
+        return {"book": self._lib.pick(exclude_id)}
 
     @_reply
-    def reroll(self, rejected_id):
-        return {"book": self._lib.reroll(rejected_id)}
+    def keep(self, book_id):
+        return {"book": self._lib.keep(book_id)}
 
     @_reply
     def put_back(self, book_id):

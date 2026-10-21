@@ -62,8 +62,7 @@ def test_same_title_different_author_is_not_a_duplicate(tmp_path):
 
 def test_add_refuses_book_already_picked(tmp_path):
     lib = make_library(tmp_path)
-    lib.add("Circe")
-    lib.pick()
+    lib.keep(lib.add("Circe")["id"])
     with pytest.raises(DuplicateBook, match="already picked"):
         lib.add("Circe")
 
@@ -88,7 +87,7 @@ def test_import_sorts_shelves(tmp_path):
 def test_reimport_adds_nothing_and_skips_picked_books(tmp_path):
     lib = make_library(tmp_path)
     lib.import_goodreads(EXPORT)
-    picked = lib.pick()
+    picked = lib.keep(lib.pick()["id"])
     summary = lib.import_goodreads(EXPORT)
     assert (summary.added, summary.marked_read, summary.already_known) == (0, 0, 3)
     assert picked["id"] not in {b["id"] for b in lib.snapshot()["spinner"]}
@@ -133,17 +132,35 @@ def test_import_handles_byte_order_mark(tmp_path):
 # ----- picking ---------------------------------------------------------------------
 
 
-def test_pick_moves_book_to_top_of_history(tmp_path):
+def test_pick_changes_nothing(tmp_path):
     lib = make_library(tmp_path)
     for t in ("A book", "B book", "C book"):
         lib.add(t)
-    first = lib.pick()
-    second = lib.pick()
+    before = lib.snapshot()
+    book = lib.pick()
+    assert book["title"] in titles(before["spinner"])
+    assert lib.snapshot() == before
+    assert make_library(tmp_path).snapshot() == before
+
+
+def test_keep_moves_book_to_top_of_history(tmp_path):
+    lib = make_library(tmp_path)
+    for t in ("A book", "B book", "C book"):
+        lib.add(t)
+    first = lib.keep(lib.pick()["id"])
+    second = lib.keep(lib.pick()["id"])
     state = lib.snapshot()
     assert [b["id"] for b in state["history"]] == [second["id"], first["id"]]
     assert state["history"][0]["reason"] == "picked"
     assert state["history"][0]["picked_on"]
     assert len(state["spinner"]) == 1
+
+
+def test_keep_unknown_book_errors(tmp_path):
+    lib = make_library(tmp_path)
+    book = lib.keep(lib.add("Circe")["id"])
+    with pytest.raises(LibraryError, match="isn't on the wheel"):
+        lib.keep(book["id"])
 
 
 def test_pick_is_random(tmp_path):
@@ -161,25 +178,21 @@ def test_pick_from_empty_wheel_errors(tmp_path):
         make_library(tmp_path).pick()
 
 
-def test_reroll_returns_rejected_book_and_picks_another(tmp_path):
+def test_pick_can_exclude_the_book_she_rejected(tmp_path):
     lib = make_library(tmp_path)
     lib.add("One")
     lib.add("Two")
-    first = lib.pick()
-    second = lib.reroll(first["id"])
-    assert second["id"] != first["id"]
-    state = lib.snapshot()
-    assert [b["id"] for b in state["spinner"]] == [first["id"]]
-    assert [b["id"] for b in state["history"]] == [second["id"]]
+    for _ in range(20):
+        first = lib.pick()
+        assert lib.pick(exclude_id=first["id"])["id"] != first["id"]
+    assert len(lib.snapshot()["spinner"]) == 2
 
 
-def test_reroll_with_nothing_else_left_keeps_the_pick(tmp_path):
+def test_pick_excluding_the_only_book_errors(tmp_path):
     lib = make_library(tmp_path)
-    lib.add("Only one")
-    book = lib.pick()
+    book = lib.add("Only one")
     with pytest.raises(LibraryError, match="only book"):
-        lib.reroll(book["id"])
-    assert lib.snapshot()["history"][0]["id"] == book["id"]
+        lib.pick(exclude_id=book["id"])
 
 
 def test_put_back_returns_book_to_spinner(tmp_path):
@@ -200,7 +213,7 @@ def test_remove_from_either_list(tmp_path):
     lib.add("Picked")
     spinner = {b["title"]: b["id"] for b in lib.snapshot()["spinner"]}
     lib.remove(spinner["Bin me"])
-    lib.remove(lib.pick()["id"])
+    lib.remove(lib.keep(spinner["Picked"])["id"])
     with pytest.raises(LibraryError):
         lib.remove("nope")
     state = lib.snapshot()
