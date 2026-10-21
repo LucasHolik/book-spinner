@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Book Randomiser</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">📚</span>
+      <h1>Book Randomiser</h1>
+    </div>
+    <button id="open-import" class="btn btn-secondary">
+      <span aria-hidden="true">⇪</span> Import from Goodreads
+    </button>
+  </header>
+
+  <main class="layout">
+    <!-- Wheel ------------------------------------------------------------>
+    <section class="stage" aria-label="Spinner">
+      <div class="wheel-wrap">
+        <div id="pointer" class="pointer" aria-hidden="true"></div>
+        <canvas id="wheel" width="1040" height="1040" aria-hidden="true"></canvas>
+        <div id="wheel-empty" class="wheel-empty" hidden>
+          <p class="wheel-empty-title">The wheel is empty</p>
+          <p>Add a book on the right, or import your<br>Goodreads “Want to read” shelf.</p>
+          <button id="empty-import" class="btn btn-secondary">Import from Goodreads</button>
+        </div>
+      </div>
+      <p id="ticker" class="ticker" aria-live="off">&nbsp;</p>
+      <button id="spin" class="btn btn-spin">Spin the wheel</button>
+      <p id="wheel-count" class="muted wheel-count"></p>
+    </section>
+
+    <!-- Lists ------------------------------------------------------------>
+    <aside class="panel" aria-label="Books">
+      <form id="add-form" class="add-form" autocomplete="off">
+        <h2>Add a book</h2>
+        <input id="add-title" type="text" placeholder="Title" required>
+        <div class="add-row">
+          <input id="add-author" type="text" placeholder="Author (optional)">
+          <button class="btn btn-primary" type="submit">Add</button>
+        </div>
+      </form>
+
+      <div class="tabs" role="tablist">
+        <button class="tab is-active" role="tab" data-tab="spinner" aria-selected="true">
+          On the wheel <span id="count-spinner" class="pill">0</span>
+        </button>
+        <button class="tab" role="tab" data-tab="history" aria-selected="false">
+          Already picked <span id="count-history" class="pill">0</span>
+        </button>
+      </div>
+
+      <input id="search" class="search" type="search" placeholder="Search books…">
+      <ul id="book-list" class="book-list"></ul>
+      <p id="list-empty" class="list-empty muted" hidden></p>
+    </aside>
+  </main>
+
+  <!-- Result ------------------------------------------------------------->
+  <div id="result" class="overlay" hidden>
+    <canvas id="confetti" class="confetti" aria-hidden="true"></canvas>
+    <div class="dialog result-card" role="dialog" aria-modal="true" aria-labelledby="result-title">
+      <p class="eyebrow">Your next book is…</p>
+      <div class="result-body">
+        <div id="result-cover" class="cover cover-lg"></div>
+        <div class="result-text">
+          <h2 id="result-title"></h2>
+          <p id="result-series" class="series"></p>
+          <p id="result-author" class="author"></p>
+        </div>
+      </div>
+      <div class="result-actions">
+        <button id="result-keep" class="btn btn-primary">Yay, I’ll read it!</button>
+        <button id="result-reroll" class="btn btn-secondary">Not feeling it, spin again</button>
+        <button id="result-close" class="btn btn-ghost">Not now (leave it on the wheel)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import ------------------------------------------------------------->
+  <div id="import" class="overlay" hidden>
+    <div class="dialog import-card" role="dialog" aria-modal="true" aria-labelledby="import-title">
+      <button class="close" data-close aria-label="Close">×</button>
+      <h2 id="import-title">Import from Goodreads</h2>
+      <div id="import-steps">
+        <ol class="steps">
+          <li>On the Goodreads website, open <b>My Books</b>.</li>
+          <li>In the left-hand column, under <b>Tools</b>, click <b>Import and export</b>.</li>
+          <li>Click <b>Export Library</b>, wait a moment, then download the <b>.csv</b> file.</li>
+          <li>Choose that file below (or drop it onto this window).</li>
+        </ol>
+        <p class="muted small">
+          “Want to read” books go on the wheel. Books you’ve marked as <b>Read</b> are saved to
+          “Already picked” so they never come up. You can import again any time: books already
+          here are skipped.
+        </p>
+        <button id="choose-file" class="btn btn-primary btn-wide">Choose Goodreads file…</button>
+      </div>
+      <div id="import-done" hidden>
+        <ul id="import-summary" class="summary"></ul>
+        <button class="btn btn-primary btn-wide" data-close>Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="drop-hint" class="drop-hint" hidden><p>Drop your Goodreads export to import it</p></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="wheel.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

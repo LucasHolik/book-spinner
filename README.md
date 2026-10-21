@@ -1,1 +1,59 @@
-# book-spinner
+# Book Randomiser
+
+A little Mac app for choosing what to read next: put your to-read list on a
+wheel, spin it, and read whatever it lands on.
+
+- **Add books** by typing a title (and optionally an author).
+- **Import from Goodreads**: "Want to read" books go on the wheel, and books
+  marked **Read** go straight to *Already picked*, so they never come up.
+  Import again whenever you like: books already in the app are skipped.
+- **Spin the wheel** to pick a book. Only when you click **Yay, I'll read it!**
+  does it move to *Already picked*, so it can't come up again and later imports
+  won't put it back either.
+- Not feeling it? **Spin again** picks a different book, and **Not now** just
+  closes the card. Either way the book stays on the wheel. To undo a pick, use
+  ↩︎ in the *Already picked* list.
+- Covers come from [Open Library](https://openlibrary.org) automatically.
+
+## Getting your Goodreads list
+
+1. On goodreads.com go to **My Books**.
+2. In the left-hand column under **Tools**, click **Import and export**.
+3. Click **Export Library**, wait a moment, then download the `.csv` file.
+4. In Book Randomiser click **Import from Goodreads** and choose that file
+   (or drag the file onto the window).
+
+## Install / update
+
+Needs [conda](https://docs.conda.io/en/latest/miniconda.html). From this folder:
+
+```bash
+./scripts/install.sh
+```
+
+This creates the `book-randomiser` conda env, installs the app into it, and
+builds **Book Randomiser.app** in `~/Applications` (Finder → your home folder →
+Applications). Drag it to the Dock to keep it handy. Run the script again after
+changing the code.
+
+The book list is saved in
+`~/Library/Application Support/Book Randomiser/library.json`.
+
+## Development
+
+```bash
+conda activate book-randomiser
+pip install -e .
+python -m book_randomiser           # BOOK_RANDOMISER_DEBUG=1 for web inspector
+pytest
+```
+
+| File | Role |
+| --- | --- |
+| `src/book_randomiser/library.py` | All the logic: storage, duplicate matching, Goodreads import rules, picking, covers |
+| `src/book_randomiser/goodreads.py` | Reads the Goodreads export CSV |
+| `src/book_randomiser/covers.py` | Open Library cover lookup |
+| `src/book_randomiser/api.py` | Thin bridge the UI calls (`window.pywebview.api`) |
+| `src/book_randomiser/ui/` | The window: `wheel.js` (the wheel) and `app.js` (everything else) |
+
+Set `BOOK_RANDOMISER_DATA=/some/file.json` to run against a throwaway library.
