@@ -13,7 +13,14 @@ wheel, spin it, and read whatever it lands on.
 - Not feeling it? **Spin again** picks a different book, and **Not now** just
   closes the card. Either way the book stays on the wheel. To undo a pick, use
   ↩︎ in the *Already picked* list.
-- Covers come from [Open Library](https://openlibrary.org) automatically.
+- **Book covers** opens a window where **Fetch book covers** looks up covers on
+  [Open Library](https://openlibrary.org) for every book that doesn't have one
+  yet. It shows what's being fetched, what's queued and how each one went, and
+  **Stop fetching** drops the rest of the queue. **Check again for the N with
+  no cover** asks Open Library again about books it had nothing for, in case a
+  cover has been added since. To take a wrong cover off a
+  book, hover over it in the list and click 🖼 twice: it moves to **Manually
+  removed covers** in that window, and stays off until you click **Fetch again**.
 
 ## Getting your Goodreads list
 

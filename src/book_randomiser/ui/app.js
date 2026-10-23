@@ -7,7 +7,9 @@ const ui = {
   tab: "spinner",
   query: "",
   current: null, // book shown in the result card
-  covers: new Map(), // id -> url ("" = none)
+  covers: new Map(), // id -> url ("" = none); mirrors cover_url, patched while fetching
+  coverJob: null, // latest cover_progress from Python
+  coverStopAsked: false,
 };
 
 const wheel = createWheel($("#wheel"), {
@@ -40,8 +42,9 @@ async function call(method, ...args) {
 
 function setState(state) {
   ui.state = state;
+  ui.covers.clear();
   for (const b of [...state.spinner, ...state.history]) {
-    if (b.cover_url !== null && !ui.covers.has(b.id)) ui.covers.set(b.id, b.cover_url);
+    if (b.cover_url !== null) ui.covers.set(b.id, b.cover_url);
   }
   if (!wheel.isSpinning()) wheel.setBooks(state.spinner);
   render();
@@ -92,8 +95,8 @@ function renderRow(book) {
 
   const cover = document.createElement("div");
   cover.className = "cover cover-sm";
-  paintCover(cover, book);
   li.append(cover);
+  paintCover(cover, book);
 
   const text = document.createElement("div");
   text.className = "book-text";
@@ -117,28 +120,38 @@ function renderRow(book) {
     });
     actions.append(back);
   }
-  actions.append(removeButton(book));
+  const removeCover = confirmButton("🖼", "Remove cover?", "Remove this cover", async () => {
+    if (await call("remove_cover", book.id))
+      toast(`Took the cover off “${book.title}”. It’s under Book covers if you want it back.`);
+  });
+  removeCover.classList.add("remove-cover"); // only shown while the book has a cover
+  actions.append(removeCover);
+  actions.append(
+    confirmButton("✕", "Remove?", "Remove", async () => {
+      if (await call("remove", book.id)) toast(`Removed “${book.title}”.`);
+    }),
+  );
   li.append(actions);
   return li;
 }
 
-function removeButton(book) {
-  // Two clicks to delete: the first arms the button, the second confirms.
-  const btn = el("button", "icon-btn danger", "✕");
-  btn.title = "Remove";
+function confirmButton(label, armedLabel, title, onConfirm) {
+  // Two clicks to act: the first arms the button, the second confirms.
+  const btn = el("button", "icon-btn danger", label);
+  btn.title = title;
   let timer = null;
   btn.addEventListener("click", async () => {
     if (!btn.classList.contains("armed")) {
       btn.classList.add("armed");
-      btn.textContent = "Remove?";
+      btn.textContent = armedLabel;
       timer = setTimeout(() => {
         btn.classList.remove("armed");
-        btn.textContent = "✕";
+        btn.textContent = label;
       }, 3000);
       return;
     }
     clearTimeout(timer);
-    if (await call("remove", book.id)) toast(`Removed “${book.title}”.`);
+    await onConfirm();
   });
   return btn;
 }
@@ -166,41 +179,203 @@ function paintCover(node, book) {
   node.replaceChildren();
   node.style.background = PLACEHOLDER_COLOURS[hash(book.id) % PLACEHOLDER_COLOURS.length];
   node.append(el("span", "cover-initial", initials(book.title)));
+  const row = node.closest(".book");
+  if (row) row.classList.toggle("has-cover", Boolean(url));
   if (url) {
     const img = new Image();
     img.alt = "";
     img.onload = () => node.replaceChildren(img);
     img.src = url;
-  } else if (url === undefined) {
-    coverObserver.observe(node);
   }
 }
 
-const coverQueue = new Set();
-const coverObserver = new IntersectionObserver(
-  (entries) => {
-    for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      coverObserver.unobserve(entry.target);
-      loadCover(entry.target.dataset.bookId);
-    }
-  },
-  { root: null, rootMargin: "200px" },
-);
-
-async function loadCover(id) {
-  if (coverQueue.has(id)) return;
-  coverQueue.add(id);
-  try {
-    ui.covers.set(id, await window.pywebview.api.cover(id));
-  } finally {
-    coverQueue.delete(id);
-  }
-  // The list may have re-rendered while we waited, so repaint by id.
+function repaintCover(id) {
   const book = [...ui.state.spinner, ...ui.state.history].find((b) => b.id === id) || ui.current;
-  if (!book) return;
+  if (!book || book.id !== id) return;
   document.querySelectorAll(`.cover[data-book-id="${id}"]`).forEach((n) => paintCover(n, book));
 }
+
+// ----- fetching covers -----------------------------------------------------------
+// Python does the work on background threads; while it runs we poll
+// cover_progress, show the queue, and paint covers as they arrive.
+
+const QUEUE_SHOWN = 100; // long lists are cut short with "…and N more"
+let coverPoll = null;
+
+async function startFetchingCovers(bookId = null, recheckMissing = false) {
+  // No bookId: every book not looked up yet (plus the no-cover ones if
+  // recheckMissing). A bookId: just that one, again.
+  ui.coverStopAsked = false;
+  const res = await call("fetch_covers", bookId, recheckMissing);
+  if (res) setCoverJob(res.progress);
+}
+
+async function refreshCovers() {
+  const res = await call("cover_progress");
+  if (res) setCoverJob(res.progress);
+}
+
+async function stopFetchingCovers() {
+  ui.coverStopAsked = true;
+  const res = await call("stop_fetching_covers");
+  if (res) setCoverJob(res.progress);
+}
+
+function setCoverJob(job) {
+  const wasRunning = ui.coverJob && ui.coverJob.running;
+  ui.coverJob = job;
+  for (const b of job.finished) {
+    if (b.outcome === "failed" || ui.covers.get(b.id) === b.cover_url) continue;
+    ui.covers.set(b.id, b.cover_url);
+    repaintCover(b.id);
+  }
+  renderCovers();
+  clearTimeout(coverPoll);
+  if (job.running) coverPoll = setTimeout(pollCovers, 500);
+  else if (wasRunning) {
+    call("state"); // pick up everything that was saved along the way
+    if ($("#covers").hidden) toast(coverSummary(job));
+  }
+}
+
+async function pollCovers() {
+  const res = await call("cover_progress");
+  if (res) setCoverJob(res.progress);
+  else coverPoll = setTimeout(pollCovers, 2000);
+}
+
+function coverCounts(job) {
+  const count = (outcome) => job.finished.filter((b) => b.outcome === outcome).length;
+  const done = job.finished.length;
+  return {
+    done,
+    total: done + job.working.length + job.queued.length,
+    found: count("found"),
+    none: count("none"),
+    failed: count("failed"),
+  };
+}
+
+function coverSummary(job) {
+  const c = coverCounts(job);
+  const left = job.not_looked_up;
+  if (c.total === 0 && !left) {
+    const none = job.no_cover;
+    if (!none) return "Every book has been checked for a cover.";
+    return `Every book has been checked. ${none} ${plural(none, "book")} had no cover on Open Library.`;
+  }
+  if (c.total === 0) return `${left} ${plural(left, "book")} ${left === 1 ? "hasn’t" : "haven’t"} been checked for a cover yet.`;
+  const parts = [];
+  if (c.total) parts.push(`Found ${c.found} ${plural(c.found, "cover")}.`);
+  if (c.none) parts.push(`${c.none} ${plural(c.none, "book")} ${c.none === 1 ? "has" : "have"} no cover on Open Library.`);
+  if (c.failed) parts.push(`${c.failed} couldn’t be reached.`);
+  if (left) parts.push(`${left} ${plural(left, "book")} still to check.`);
+  return (ui.coverStopAsked ? "Stopped. " : left ? "" : "All done! ") + parts.join(" ");
+}
+
+const NO_JOB = {
+  running: false,
+  stopping: false,
+  queued: [],
+  working: [],
+  finished: [],
+  removed: [],
+  not_looked_up: 0,
+  no_cover: 0,
+};
+
+function renderCovers() {
+  const job = ui.coverJob || NO_JOB;
+  const c = coverCounts(job);
+
+  $("#covers-spinner").hidden = !job.running;
+  $("#open-covers-label").textContent = job.running ? `Book covers · ${c.done}/${c.total}` : "Book covers";
+
+  let status;
+  if (job.stopping) status = `Stopping… just finishing the ${job.working.length} already under way.`;
+  else if (job.running) status = `Fetching covers: ${c.done} of ${c.total} done, ${c.found} found so far.`;
+  else status = coverSummary(job);
+  $("#covers-status").textContent = status;
+  $("#covers-bar").style.width = c.total ? `${(100 * c.done) / c.total}%` : job.not_looked_up ? "0" : "100%";
+
+  $("#covers-start").hidden = job.running;
+  $("#covers-start").disabled = !job.not_looked_up;
+  $("#covers-start").textContent = job.not_looked_up ? `Fetch book covers (${job.not_looked_up})` : "Fetch book covers";
+  $("#covers-recheck").hidden = job.running || !job.no_cover;
+  $("#covers-recheck").textContent = `Check again for the ${job.no_cover} with no cover`;
+  $("#covers-stop").hidden = !job.running;
+  $("#covers-stop").disabled = job.stopping;
+
+  $("#covers-working-section").hidden = job.working.length === 0;
+  setList($("#covers-working"), job.working, (b) => jobRow(b, spinnerIcon()));
+  $("#covers-queued-count").textContent = job.queued.length;
+  $("#covers-queued-empty").hidden = job.queued.length > 0;
+  setList($("#covers-queued"), job.queued, (b) => jobRow(b));
+  $("#covers-finished-count").textContent = c.done;
+  $("#covers-finished-empty").hidden = c.done > 0;
+  setList($("#covers-finished"), job.finished, (b) => jobRow(b, outcomeBadge(b), true));
+
+  $("#covers-removed-section").hidden = job.removed.length === 0;
+  $("#covers-removed-count").textContent = job.removed.length;
+  setList($("#covers-removed"), job.removed, (b) => jobRow(b, refetchButton(b), true));
+}
+
+function setList(list, books, makeRow) {
+  // Polling re-renders twice a second; only rebuild a list when it changed, so
+  // its buttons aren't swapped out from under a click.
+  const key = JSON.stringify([books.length, books.slice(0, QUEUE_SHOWN)]);
+  if (list.dataset.key === key) return;
+  list.dataset.key = key;
+  const rows = books.slice(0, QUEUE_SHOWN).map(makeRow);
+  if (books.length > QUEUE_SHOWN) rows.push(el("li", "job-more", `…and ${books.length - QUEUE_SHOWN} more`));
+  list.replaceChildren(...rows);
+}
+
+function jobRow(book, extra, withCover = false) {
+  const li = el("li", "job", "");
+  if (withCover) {
+    const cover = el("div", "cover cover-xs", "");
+    paintCover(cover, book);
+    li.append(cover);
+  }
+  const text = el("div", "book-text", "");
+  text.append(el("p", "book-title", book.title));
+  if (book.author) text.append(el("p", "book-meta", book.author));
+  li.append(text);
+  if (extra) li.append(extra);
+  return li;
+}
+
+function outcomeBadge(book) {
+  if (book.cover_removed) return el("span", "badge", "Removed");
+  if (book.outcome === "found") return el("span", "badge badge-found", "Found");
+  if (book.outcome === "none") return el("span", "badge", "No cover");
+  return el("span", "badge badge-failed", "Couldn’t connect");
+}
+
+function refetchButton(book) {
+  const btn = el("button", "btn btn-secondary btn-small", "Fetch again");
+  btn.addEventListener("click", () => startFetchingCovers(book.id));
+  return btn;
+}
+
+function spinnerIcon() {
+  const s = el("span", "spinner", "");
+  s.style.color = "var(--accent)";
+  return s;
+}
+
+$("#open-covers").addEventListener("click", () => {
+  renderCovers();
+  $("#covers").hidden = false;
+  refreshCovers(); // removals and new books since last time
+});
+$("#covers-start").addEventListener("click", () => startFetchingCovers());
+$("#covers-recheck").addEventListener("click", () => startFetchingCovers(null, true));
+$("#covers-stop").addEventListener("click", stopFetchingCovers);
+document.querySelectorAll("[data-close-covers]").forEach((b) =>
+  b.addEventListener("click", () => ($("#covers").hidden = true)),
+);
 
 function initials(title) {
   const words = title.replace(/^(the|a|an)\s+/i, "").split(/\s+/).filter(Boolean);
@@ -234,7 +409,6 @@ function showResult(book) {
   $("#result-author").textContent = book.author ? `by ${book.author}` : "";
   const cover = $("#result-cover");
   paintCover(cover, book);
-  if (!ui.covers.has(book.id)) loadCover(book.id);
   $("#result-reroll").disabled = ui.state.spinner.length < 2;
   $("#result").hidden = false;
   $("#result-keep").focus();
@@ -377,6 +551,7 @@ document.querySelectorAll("[data-close]").forEach((b) =>
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (!$("#import").hidden) $("#import").hidden = true;
+  else if (!$("#covers").hidden) $("#covers").hidden = true;
   else if (!$("#result").hidden && !wheel.isSpinning()) closeResult();
 });
 
@@ -417,6 +592,9 @@ function toast(message, kind = "info") {
 
 async function start() {
   await call("state");
+  // A fetch may already be running if the page was reloaded.
+  const res = await call("cover_progress");
+  if (res && res.progress.running) setCoverJob(res.progress);
 }
 
 if (window.pywebview && window.pywebview.api) start();

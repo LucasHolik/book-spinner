@@ -1,5 +1,7 @@
 import json
 import random
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -267,3 +269,406 @@ def test_save_file_is_plain_json(tmp_path):
     lib.add("Circe")
     data = json.loads((tmp_path / "library.json").read_text())
     assert data["version"] == 1 and data["spinner"][0]["title"] == "Circe"
+
+
+# ----- fetching covers in the background -------------------------------------------
+
+
+def wait_for_covers(lib, until=lambda p: not p["running"], timeout=5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        progress = lib.cover_progress()
+        if until(progress):
+            return progress
+        time.sleep(0.01)
+    raise AssertionError(f"cover fetch never settled: {lib.cover_progress()}")
+
+
+def held_finder(release, url=""):
+    """A cover finder whose lookups stay in flight until `release` is set."""
+
+    def finder(**query):
+        assert release.wait(5), "test never released the cover lookups"
+        return url
+
+    return finder
+
+
+def fake_covers(**query):
+    if query["title"].startswith("No cover"):
+        return ""
+    if query["title"].startswith("Offline"):
+        raise covers.CoverLookupFailed("no network")
+    return f"https://example.test/{query['title']}.jpg"
+
+
+def test_nothing_is_fetched_until_asked(tmp_path):
+    calls = []
+    lib = make_library(tmp_path, cover_finder=lambda **q: calls.append(q) or "")
+    lib.add("Circe")
+    assert lib.cover_progress() == {
+        "running": False,
+        "stopping": False,
+        "queued": [],
+        "working": [],
+        "finished": [],
+        "removed": [],
+        "not_looked_up": 1,
+        "no_cover": 0,
+    }
+    assert calls == []
+
+
+def test_fetch_covers_looks_up_every_book_and_reports_outcomes(tmp_path):
+    lib = make_library(tmp_path, cover_finder=fake_covers)
+    for title in ("Circe", "No cover here", "Offline book"):
+        lib.add(title)
+    lib.keep(lib.add("Picked one")["id"])
+    started = lib.fetch_covers()
+    assert started["running"]
+    progress = wait_for_covers(lib)
+    outcomes = {b["title"]: (b["outcome"], b["cover_url"]) for b in progress["finished"]}
+    assert outcomes == {
+        "Circe": ("found", "https://example.test/Circe.jpg"),
+        "No cover here": ("none", ""),
+        "Offline book": ("failed", ""),
+        "Picked one": ("found", "https://example.test/Picked one.jpg"),
+    }
+    assert progress["queued"] == progress["working"] == []
+    saved = {b["title"]: b["cover_url"] for b in make_library(tmp_path).snapshot()["spinner"]}
+    assert saved == {"Circe": "https://example.test/Circe.jpg", "No cover here": "", "Offline book": None}
+
+
+def test_fetch_covers_skips_books_already_looked_up_and_retries_failures(tmp_path):
+    calls = []
+
+    def finder(**query):
+        calls.append(query["title"])
+        return fake_covers(**query)
+
+    lib = make_library(tmp_path, cover_finder=finder)
+    for title in ("Circe", "No cover here", "Offline book"):
+        lib.add(title)
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    calls.clear()
+    lib.fetch_covers()
+    progress = wait_for_covers(lib)
+    assert calls == ["Offline book"]
+    assert [b["title"] for b in progress["finished"]] == ["Offline book"]  # the last run only
+
+
+def test_fetch_covers_does_wheel_books_first(tmp_path):
+    release = threading.Event()
+    lib = make_library(tmp_path, cover_finder=held_finder(release))
+    lib.keep(lib.add("Picked")["id"])
+    for title in ("One", "Two", "Three", "Four"):
+        lib.add(title)
+    lib.fetch_covers()
+    progress = wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    assert sorted(b["title"] for b in progress["working"]) == ["Four", "One", "Three", "Two"]
+    assert [b["title"] for b in progress["queued"]] == ["Picked"]
+    release.set()
+    wait_for_covers(lib)
+
+
+def test_fetch_with_nothing_to_do_finishes_straight_away(tmp_path):
+    lib = make_library(tmp_path, cover_finder=fake_covers)
+    progress = lib.fetch_covers()
+    assert not progress["running"] and progress["queued"] == progress["finished"] == []
+
+
+def test_cover_progress_shows_queue_and_books_being_looked_up(tmp_path):
+    release = threading.Event()
+    lib = make_library(tmp_path, cover_finder=held_finder(release))
+    for n in range(6):
+        lib.add(f"Book {n}")
+    lib.fetch_covers()
+    progress = wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    assert len(progress["queued"]) == 2
+    assert {"id", "title", "author", "cover_url"} <= set(progress["queued"][0])
+    release.set()
+    assert len(wait_for_covers(lib)["finished"]) == 6
+
+
+def test_stop_drops_the_queue_and_lets_current_lookups_finish(tmp_path):
+    release = threading.Event()
+    lib = make_library(tmp_path, cover_finder=held_finder(release, "https://example.test/c.jpg"))
+    for n in range(10):
+        lib.add(f"Book {n}")
+    lib.fetch_covers()
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    stopped = lib.stop_fetching_covers()
+    assert stopped["running"] and stopped["stopping"] and stopped["queued"] == []
+    release.set()
+    progress = wait_for_covers(lib)
+    assert not progress["stopping"]
+    assert len(progress["finished"]) == 4
+    looked_up = [b for b in lib.snapshot()["spinner"] if b["cover_url"] is not None]
+    assert len(looked_up) == 4
+
+
+def test_fetching_again_while_running_adds_new_books_once(tmp_path):
+    release = threading.Event()
+    calls = []
+
+    def finder(**query):
+        calls.append(query["title"])
+        assert release.wait(5), "test never released the cover lookups"
+        return ""
+
+    lib = make_library(tmp_path, cover_finder=finder)
+    for n in range(5):
+        lib.add(f"Book {n}")
+    lib.fetch_covers()
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    lib.add("Late arrival")
+    progress = lib.fetch_covers()
+    assert [b["title"] for b in progress["queued"]] == ["Book 4", "Late arrival"]
+    release.set()
+    wait_for_covers(lib)
+    assert sorted(calls) == sorted([f"Book {n}" for n in range(5)] + ["Late arrival"])
+
+
+def test_books_removed_while_queued_are_skipped(tmp_path):
+    release = threading.Event()
+    calls = []
+    held = held_finder(release)
+    lib = make_library(tmp_path, cover_finder=lambda **q: calls.append(q["title"]) or held(**q))
+    ids = [lib.add(f"Book {n}")["id"] for n in range(6)]
+    lib.fetch_covers()
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    lib.remove(ids[5])
+    assert [b["title"] for b in lib.cover_progress()["queued"]] == ["Book 4"]
+    release.set()
+    wait_for_covers(lib)
+    assert "Book 5" not in calls
+
+
+def test_a_broken_cover_finder_does_not_wedge_the_queue(tmp_path):
+    def broken(**query):
+        raise RuntimeError("bug")
+
+    lib = make_library(tmp_path, cover_finder=broken)
+    lib.add("Circe")
+    lib.fetch_covers()
+    [book] = wait_for_covers(lib)["finished"]
+    assert book["outcome"] == "failed"
+
+
+def test_remove_cover_takes_it_off_and_fetching_does_not_bring_it_back(tmp_path):
+    calls = []
+
+    def finder(**query):
+        calls.append(query["title"])
+        return "https://example.test/c.jpg"
+
+    lib = make_library(tmp_path, cover_finder=finder)
+    book = lib.add("Circe")
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    assert lib.remove_cover(book["id"])["cover_url"] == ""
+    assert make_library(tmp_path).snapshot()["spinner"][0]["cover_url"] == ""
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    assert calls == ["Circe"]
+
+
+def test_remove_cover_works_for_picked_books_and_shows_in_progress(tmp_path):
+    lib = make_library(tmp_path, cover_finder=fake_covers)
+    book = lib.keep(lib.add("Circe")["id"])
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    lib.remove_cover(book["id"])
+    assert lib.snapshot()["history"][0]["cover_url"] == ""
+    progress = lib.cover_progress()
+    [finished] = progress["finished"]
+    assert (finished["outcome"], finished["cover_url"], finished["cover_removed"]) == ("found", "", True)
+    assert [b["id"] for b in progress["removed"]] == [book["id"]]
+
+
+def test_remove_cover_while_it_is_being_looked_up_wins(tmp_path):
+    release = threading.Event()
+    lib = make_library(tmp_path, cover_finder=held_finder(release, "https://example.test/c.jpg"))
+    book = lib.add("Circe")
+    lib.fetch_covers()
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 1)
+    lib.remove_cover(book["id"])
+    release.set()
+    wait_for_covers(lib)
+    assert lib.snapshot()["spinner"][0]["cover_url"] == ""
+
+
+def test_remove_cover_of_unknown_book_errors(tmp_path):
+    with pytest.raises(LibraryError, match="isn't in the library"):
+        make_library(tmp_path).remove_cover("nope")
+
+
+def test_close_abandons_the_cover_queue(tmp_path, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(covers, "cancel_pending", release.set)
+    lib = make_library(tmp_path, cover_finder=held_finder(release))
+    for n in range(6):
+        lib.add(f"Book {n}")
+    lib.fetch_covers()
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    lib.close()
+    assert len(wait_for_covers(lib)["finished"]) == 4
+
+
+def test_cover_progress_counts_books_a_new_fetch_would_pick_up(tmp_path):
+    release = threading.Event()
+    lib = make_library(tmp_path, cover_finder=held_finder(release))
+    for n in range(10):
+        lib.add(f"Book {n}")
+    assert lib.cover_progress()["not_looked_up"] == 10
+    lib.fetch_covers()
+    assert wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)["not_looked_up"] == 0
+    lib.stop_fetching_covers()
+    release.set()
+    assert wait_for_covers(lib)["not_looked_up"] == 6
+
+
+def test_removed_covers_are_listed_and_remembered(tmp_path):
+    lib = make_library(tmp_path, cover_finder=fake_covers)
+    keep = lib.add("Circe")
+    gone = lib.add("Wrong cover")
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    removed = lib.remove_cover(gone["id"])
+    assert (removed["cover_url"], removed["cover_removed"]) == ("", True)
+    reopened = make_library(tmp_path, cover_finder=fake_covers)
+    [listed] = reopened.cover_progress()["removed"]
+    assert (listed["id"], listed["title"], listed["cover_removed"]) == (gone["id"], "Wrong cover", True)
+    assert keep["id"] not in {b["id"] for b in reopened.cover_progress()["removed"]}
+    assert reopened.cover_progress()["not_looked_up"] == 0
+
+
+def test_fetching_a_removed_cover_again_brings_it_back(tmp_path):
+    lib = make_library(tmp_path, cover_finder=fake_covers)
+    book = lib.add("Circe")
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    lib.remove_cover(book["id"])
+    started = lib.fetch_covers(book["id"])
+    assert started["removed"] == []
+    progress = wait_for_covers(lib)
+    [finished] = progress["finished"]
+    assert (finished["title"], finished["outcome"], finished["cover_removed"]) == ("Circe", "found", False)
+    [saved] = make_library(tmp_path).snapshot()["spinner"]
+    assert (saved["cover_url"], saved["cover_removed"]) == ("https://example.test/Circe.jpg", False)
+
+
+def test_fetching_one_book_only_looks_up_that_book(tmp_path):
+    calls = []
+
+    def finder(**query):
+        calls.append(query["title"])
+        return ""
+
+    lib = make_library(tmp_path, cover_finder=finder)
+    book = lib.add("Circe")
+    lib.add("Never looked up")
+    lib.remove_cover(book["id"])
+    lib.fetch_covers(book["id"])
+    wait_for_covers(lib)
+    assert calls == ["Circe"]
+
+
+def test_fetching_one_book_while_running_puts_it_first(tmp_path):
+    release = threading.Event()
+    lib = make_library(tmp_path, cover_finder=held_finder(release))
+    for n in range(6):
+        lib.add(f"Book {n}")
+    removed = lib.add("Removed one")
+    lib.remove_cover(removed["id"])
+    lib.fetch_covers()
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    progress = lib.fetch_covers(removed["id"])
+    assert [b["title"] for b in progress["queued"]] == ["Removed one", "Book 4", "Book 5"]
+    release.set()
+    wait_for_covers(lib)
+
+
+def test_fetching_an_unknown_book_errors(tmp_path):
+    with pytest.raises(LibraryError, match="isn't in the library"):
+        make_library(tmp_path).fetch_covers("nope")
+
+
+def test_save_files_from_before_removed_covers_still_load(tmp_path):
+    old = {"version": 1, "spinner": [{"title": "Circe", "id": "abc", "cover_url": ""}], "history": []}
+    (tmp_path / "library.json").write_text(json.dumps(old))
+    lib = make_library(tmp_path)
+    assert lib.snapshot()["spinner"][0]["cover_removed"] is False
+    assert lib.cover_progress()["removed"] == []
+
+
+def test_recheck_asks_again_about_books_with_no_cover(tmp_path):
+    online = {"Circe": "https://example.test/Circe.jpg"}
+    calls = []
+
+    def finder(**query):
+        calls.append(query["title"])
+        return online.get(query["title"], "")
+
+    lib = make_library(tmp_path, cover_finder=finder)
+    for title in ("Circe", "Late cover", "Still nothing"):
+        lib.add(title)
+    lib.fetch_covers()
+    assert wait_for_covers(lib)["no_cover"] == 2
+    online["Late cover"] = "https://example.test/late.jpg"  # added to Open Library since
+    calls.clear()
+    lib.fetch_covers(recheck_missing=True)
+    progress = wait_for_covers(lib)
+    assert sorted(calls) == ["Late cover", "Still nothing"]
+    outcomes = {b["title"]: b["outcome"] for b in progress["finished"]}
+    assert outcomes == {"Late cover": "found", "Still nothing": "none"}
+    assert progress["no_cover"] == 1
+    saved = {b["title"]: b["cover_url"] for b in make_library(tmp_path).snapshot()["spinner"]}
+    assert saved["Late cover"] == "https://example.test/late.jpg"
+
+
+def test_recheck_leaves_removed_covers_alone(tmp_path):
+    calls = []
+    lib = make_library(tmp_path, cover_finder=lambda **q: calls.append(q["title"]) or "")
+    removed = lib.add("Removed one")
+    lib.add("No cover")
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    lib.remove_cover(removed["id"])
+    assert lib.cover_progress()["no_cover"] == 1
+    calls.clear()
+    lib.fetch_covers(recheck_missing=True)
+    progress = wait_for_covers(lib)
+    assert calls == ["No cover"]
+    assert [b["title"] for b in progress["removed"]] == ["Removed one"]
+
+
+def test_recheck_also_fetches_books_never_looked_up(tmp_path):
+    calls = []
+    lib = make_library(tmp_path, cover_finder=lambda **q: calls.append(q["title"]) or "")
+    lib.add("Looked up")
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    lib.add("Brand new")
+    calls.clear()
+    lib.fetch_covers(recheck_missing=True)
+    wait_for_covers(lib)
+    assert sorted(calls) == ["Brand new", "Looked up"]
+
+
+def test_stopping_a_recheck_leaves_the_rest_to_look_up(tmp_path):
+    release = threading.Event()
+    lib = make_library(tmp_path, cover_finder=held_finder(release))
+    for n in range(6):
+        lib.add(f"Book {n}")
+    release.set()
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    release.clear()
+    lib.fetch_covers(recheck_missing=True)
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    lib.stop_fetching_covers()
+    release.set()
+    progress = wait_for_covers(lib)
+    assert (progress["no_cover"], progress["not_looked_up"]) == (4, 2)

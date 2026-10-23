@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import urllib.error
@@ -13,6 +14,9 @@ _TIMEOUT = 6
 # Be polite to Open Library: the UI may ask for dozens of covers at once.
 _slots = threading.BoundedSemaphore(4)
 _closing = threading.Event()
+# URLError and TimeoutError are OSErrors; a dropped connection can also surface
+# as a bare ConnectionResetError or an http.client error.
+_NETWORK_ERRORS = (OSError, http.client.HTTPException)
 
 
 class CoverLookupFailed(Exception):
@@ -61,8 +65,13 @@ def _lookup(title: str, author: str, isbn: str, isbn13: str) -> str:
         for code in (isbn13, isbn):
             if code:
                 url = f"https://covers.openlibrary.org/b/isbn/{code}-M.jpg"
-                if _exists(url + "?default=false"):
-                    return url
+                try:
+                    if _exists(url + "?default=false"):
+                        return url
+                except CoverLookupFailed:
+                    # By-ISBN covers are rate-limited and answer 503/403 when busy;
+                    # the search below isn't, so let it have a go.
+                    break
         return _search(title, author)
 
 
@@ -74,7 +83,7 @@ def _search(title: str, author: str) -> str:
     try:
         with urllib.request.urlopen(_request(url), timeout=_TIMEOUT) as resp:
             docs = json.load(resp).get("docs", [])
-    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+    except (*_NETWORK_ERRORS, ValueError) as exc:
         raise CoverLookupFailed(str(exc)) from exc
     cover_id = docs[0].get("cover_i") if docs else None
     return f"https://covers.openlibrary.org/b/id/{cover_id}-M.jpg" if cover_id else ""
@@ -88,7 +97,7 @@ def _exists(url: str) -> bool:
         if exc.code == 404:
             return False
         raise CoverLookupFailed(str(exc)) from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
+    except _NETWORK_ERRORS as exc:
         raise CoverLookupFailed(str(exc)) from exc
 
 

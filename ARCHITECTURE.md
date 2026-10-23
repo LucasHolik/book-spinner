@@ -7,7 +7,7 @@ is the window. The two talk through pywebview's JS bridge
 
 ```
 ┌──────────────── ui/ (HTML/CSS/JS in a pywebview window) ───────────────┐
-│  app.js  — state, rendering, dialogs, import, covers, toasts           │
+│  app.js  — state, rendering, dialogs, import, cover queue, toasts      │
 │  wheel.js — the canvas wheel (createWheel)                             │
 └───────────────────────────────┬────────────────────────────────────────┘
                                 │ window.pywebview.api.<method>()
@@ -43,6 +43,8 @@ src/book_randomiser/
     app.js       everything else on the page
 tests/
   test_library.py                     tests for Library (and through it, goodreads)
+  test_covers.py                      tests for covers (network faked)
+  test_api.py                         tests for Api's reply shapes
   fixtures/goodreads_library_export.csv
 scripts/
   install.sh     creates the conda env, installs the package, builds the .app
@@ -73,7 +75,11 @@ Public interface (all methods are thread-safe and save immediately):
 | `keep(book_id)` | moves a book from spinner to top of history |
 | `put_back(book_id)` | moves a book from history back to spinner |
 | `remove(book_id)` | deletes from either shelf |
-| `cover(book_id)` | cover URL (`""` if none), looked up once and cached |
+| `cover(book_id)` | cover URL (`""` if none), looked up now if needed and cached |
+| `fetch_covers(book_id=None, recheck_missing=False)` | no id: queues every book whose cover hasn't been looked up (wheel first; removed covers skipped) and starts fetching in the background. `recheck_missing` also re-queues books that had no cover, in case one's been added online. With an id: looks that one book up again at the front of the queue (how removed covers come back). Returns progress |
+| `stop_fetching_covers()` | drops the rest of the queue; lookups under way finish; returns progress |
+| `cover_progress()` | `{"running", "stopping", "queued", "working", "finished", "removed", "not_looked_up", "no_cover"}` |
+| `remove_cover(book_id)` | takes the cover off (`cover_url = ""`, `cover_removed = True`); only `fetch_covers(book_id)` brings it back |
 
 Hidden inside:
 
@@ -87,8 +93,20 @@ Hidden inside:
   `os.replace`). A corrupt file is moved to `library.damaged.json` rather than
   overwritten. `Book.from_dict` ignores unknown keys.
 - **Cover caching**: `cover_url` is `None` (not looked up), `""` (no cover) or
-  a URL. Network failures aren't cached so they're retried later. Lookups run
+  a URL. `cover_removed` marks a cover the user took off (its `cover_url` is
+  `""`); it's listed in `progress["removed"]` and full fetches (rechecks
+  included) skip it. A recheck sets no-cover books back to `None` as it queues
+  them, so a stopped recheck leaves them as "not looked up". Network
+  failures aren't cached so they're retried by the next fetch. Lookups run
   outside the lock.
+- **Cover queue** (`_CoverJob`): `fetch_covers` starts up to `COVER_WORKERS`
+  (4) daemon threads that pull book ids off a queue. Each finished book is
+  recorded with an outcome (`"found"`, `"none"`, `"failed"`) until the next
+  full fetch starts (a single-book re-fetch replaces just that book's entry). Books removed, or given a cover, while queued are skipped; a
+  cover removed mid-lookup stays removed. Progress entries are plain dicts
+  `{"id", "title", "author", "cover_url", "cover_removed"}` (+ `"outcome"`),
+  read live so removals show up. `close()` empties the queue and cancels
+  in-flight lookups.
 
 Errors meant for the user are `LibraryError` (and subclass `DuplicateBook`)
 with a message ready to display.
@@ -103,17 +121,21 @@ CSV. Handles the BOM, `="…"` ISBN quoting, `Title (Series, #1)` splitting
 ### `covers.py` — cover lookup
 
 `find_cover_url(title, author, isbn, isbn13) -> str` tries Open Library's
-ISBN covers, then its search API. Returns `""` when no cover exists and raises
-`CoverLookupFailed` on network trouble. A semaphore limits it to 4 concurrent
-requests.
+ISBN covers, then its search API. The ISBN endpoint is rate-limited, so trouble
+there falls through to the search rather than failing. Returns `""` when no
+cover exists and raises `CoverLookupFailed` on network trouble (any `OSError`
+or `http.client` error, including dropped connections). A semaphore limits it
+to 4 concurrent requests.
 
 ### `api.py` — the bridge
 
-`Api` wraps a `Library`. Every method (except `cover`) is decorated with
-`_reply`, which returns either `{"ok": True, "state": <snapshot>, ...extra}` or
-`{"ok": False, "error": "<message>"}` for a `LibraryError`. `cover` returns a
-bare URL string because the UI calls it once per visible book. The only
-non-forwarding logic is the native file dialog in `choose_goodreads_file`.
+`Api` wraps a `Library`. Every method (except `cover_progress`) is decorated
+with `_reply`, which returns either `{"ok": True, "state": <snapshot>, ...extra}`
+or `{"ok": False, "error": "<message>"}` for a `LibraryError`. The cover methods
+add `"progress"` (or `"book"` for `remove_cover`). `cover_progress` replies
+`{"ok": True, "progress": …}` without the state, because the UI polls it twice
+a second while covers are fetching. The only non-forwarding logic is the native
+file dialog in `choose_goodreads_file`.
 
 ### `__main__.py` — wiring
 
@@ -128,7 +150,7 @@ Chooses the data file (`BOOK_RANDOMISER_DATA` overrides the default), builds
 - `app.js`: all page behaviour. `call(method, ...args)` is the single path to
   Python: it shows errors as toasts and feeds `res.state` into `setState`,
   which re-renders everything. The UI keeps no state of its own beyond view
-  concerns (tab, search, open dialog, cover cache).
+  concerns (tab, search, open dialog, cover cache, latest cover progress).
 
 ## Main flows
 
@@ -138,15 +160,26 @@ Chooses the data file (`BOOK_RANDOMISER_DATA` overrides the default), builds
   closes the card.
 - **Import**: native file dialog (`choose_goodreads_file`) or drag-and-drop
   (`import_goodreads_text`) → `Library.import_goodreads` → summary dialog.
-- **Covers**: an `IntersectionObserver` requests `cover(id)` for rows as they
-  scroll into view.
+- **Covers**: the top-bar **Book covers** button opens the covers dialog and
+  refreshes `cover_progress`; nothing is fetched until **Fetch book covers**
+  inside it → `fetch_covers()`; **Check again for the N with no cover** →
+  `fetch_covers(null, true)`. While `progress.running`, the UI polls
+  `cover_progress` every 500 ms, renders the queue, and paints covers from
+  `finished` as they land; when the run ends it calls `state` once to sync.
+  Each list is rebuilt only when its contents change, so buttons in it stay
+  clickable. **Stop fetching** → `stop_fetching_covers`. The 🖼 button on a
+  book row (two clicks) → `remove_cover`; the book then appears under
+  **Manually removed covers**, whose **Fetch again** → `fetch_covers(id)`. On
+  start the UI checks `cover_progress` so a run survives a page reload.
 
 ## Tests
 
 `pytest` (configured in `pyproject.toml`) runs `tests/`. Tests build a
 `Library` on `tmp_path` with a seeded `random.Random` and a fake
-`cover_finder`, so they never touch the network or the real library. The UI,
-`api.py` and `covers.py` currently have no direct tests.
+`cover_finder`, so they never touch the network or the real library. Cover
+queue tests use a finder that blocks on a `threading.Event` to hold lookups
+in flight, and poll `cover_progress()` until the run settles. `test_covers.py`
+fakes `_search`/`_exists`/`urlopen`. The UI has no direct tests.
 
 ## Build & install
 

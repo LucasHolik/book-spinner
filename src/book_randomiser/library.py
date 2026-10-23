@@ -9,11 +9,19 @@
     lib.put_back(book_id)       -> moves a book from history back onto the spinner
     lib.remove(book_id)         -> deletes a book from either list
     lib.cover(book_id)          -> cover image URL ("" if none), cached
+    lib.fetch_covers()          -> starts finding covers for every book not yet looked up
+    lib.fetch_covers(book_id)   -> looks that one book up again (e.g. a removed cover)
+    lib.fetch_covers(recheck_missing=True) -> also asks again about books with no cover
+    lib.stop_fetching_covers()  -> drops the rest of the queue (lookups under way finish)
+    lib.cover_progress()        -> {"running", "stopping", "queued", "working", "finished",
+                                    "removed", "not_looked_up", "no_cover"}
+    lib.remove_cover(book_id)   -> takes a cover off; only fetch_covers(book_id) brings it back
     lib.close()                 -> the app is quitting: abandon pending cover lookups
 
 Callers never deal with storage, duplicate detection, Goodreads quirks or
 cover lookups — those all live in here. Every method is thread-safe and
-every change is saved to disk immediately.
+every change is saved to disk immediately. Cover fetching runs on background
+threads; poll cover_progress() to watch it.
 """
 
 from __future__ import annotations
@@ -26,6 +34,7 @@ import tempfile
 import threading
 import unicodedata
 import uuid
+from collections import deque
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date
 from pathlib import Path
@@ -35,6 +44,12 @@ from . import covers, goodreads
 
 PICKED = "picked"
 READ_ON_GOODREADS = "read-on-goodreads"
+
+# How a cover lookup ended, as reported by cover_progress().
+COVER_FOUND = "found"
+COVER_NONE = "none"  # Open Library has no cover for it
+COVER_FAILED = "failed"  # network trouble: it stays un-looked-up so the next fetch retries
+COVER_WORKERS = 4  # matches covers.py's own limit on concurrent requests
 
 
 class LibraryError(Exception):
@@ -58,11 +73,21 @@ class Book:
     cover_url: str | None = None  # None = not looked up yet, "" = no cover exists
     picked_on: str = ""  # while in history: date picked / read ("" if unknown)
     reason: str = ""  # PICKED or READ_ON_GOODREADS while in history
+    cover_removed: bool = False  # she took the cover off; cover_url is "" until re-fetched
 
     @classmethod
     def from_dict(cls, data: dict) -> Book:
         known = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in data.items() if k in known})
+
+
+@dataclass
+class _CoverJob:
+    queue: deque = field(default_factory=deque)  # book ids waiting their turn
+    working: dict = field(default_factory=dict)  # book id -> Book being looked up
+    finished: list = field(default_factory=list)  # (Book, outcome), most recent first
+    workers: int = 0  # threads still running; the job is running while > 0
+    stopping: bool = False
 
 
 @dataclass(frozen=True)
@@ -86,6 +111,7 @@ class Library:
         self._lock = threading.RLock()
         self._spinner: list[Book] = []
         self._history: list[Book] = []  # most recent first
+        self._covers = _CoverJob()
         self._load()
 
     # ----- reading -----------------------------------------------------------
@@ -200,29 +226,159 @@ class Library:
                     return
             raise LibraryError("That book isn't in the library any more.")
 
+    # ----- covers ------------------------------------------------------------
+
     def cover(self, book_id: str) -> str:
+        """Look up one book's cover now (if not already known) and return its URL."""
         with self._lock:
-            book = _by_id(self._spinner, book_id) or _by_id(self._history, book_id)
+            book = self._book(book_id)
             if book is None:
                 return ""
             if book.cover_url is not None:
                 return book.cover_url
+        self._look_up_cover(book)
+        return book.cover_url or ""
+
+    def fetch_covers(self, book_id: str | None = None, recheck_missing: bool = False) -> dict:
+        """Start fetching covers in the background and return the progress.
+
+        With no book_id: queue every book whose cover hasn't been looked up,
+        wheel books first. Calling it while a fetch is running just adds any
+        books that have turned up since. Removed covers are left alone.
+        recheck_missing also queues books Open Library had no cover for last
+        time, in case one has been added since.
+
+        With a book_id: look that book up again, even if its cover was found
+        or removed before. It jumps to the front of the queue.
+        """
+        with self._lock:
+            job = self._covers
+            job.stopping = False
+            if book_id is None:
+                if not job.workers:
+                    job.finished.clear()
+                waiting = set(job.queue) | set(job.working)
+                for book in self._spinner + self._history:
+                    if book.id in waiting:
+                        continue
+                    if recheck_missing and book.cover_url == "" and not book.cover_removed:
+                        book.cover_url = None  # back to "not looked up" until it's asked again
+                    if book.cover_url is None:
+                        job.queue.append(book.id)
+                if recheck_missing:
+                    self._save()
+            else:
+                book = self._book(book_id)
+                if book is None:
+                    raise LibraryError("That book isn't in the library any more.")
+                if book.id not in job.working:
+                    book.cover_url, book.cover_removed = None, False
+                    self._save()
+                    if book.id in job.queue:
+                        job.queue.remove(book.id)
+                    job.queue.appendleft(book.id)
+                    job.finished = [(b, outcome) for b, outcome in job.finished if b is not book]
+            for _ in range(min(COVER_WORKERS - job.workers, len(job.queue))):
+                job.workers += 1
+                threading.Thread(target=self._cover_worker, daemon=True).start()
+            return self.cover_progress()
+
+    def stop_fetching_covers(self) -> dict:
+        """Drop everything still queued. Lookups already under way finish by themselves."""
+        with self._lock:
+            job = self._covers
+            job.queue.clear()
+            job.stopping = bool(job.workers)
+            return self.cover_progress()
+
+    def cover_progress(self) -> dict:
+        """What the cover fetch is doing: books queued, being looked up, and finished.
+
+        Each book is {"id", "title", "author", "cover_url", "cover_removed"};
+        finished ones also have "outcome" (COVER_FOUND, COVER_NONE or
+        COVER_FAILED). The finished list is kept until the next full fetch
+        starts. "removed" lists every book whose cover she took off.
+        "not_looked_up" counts the books a new fetch would add: never looked
+        up, failed, or stopped short. "no_cover" counts the books Open Library
+        had no cover for (not removed ones), which recheck_missing would add.
+        """
+        with self._lock:
+            job = self._covers
+            queued = [b for b in map(self._book, job.queue) if b]
+            busy = set(job.queue) | set(job.working)
+            return {
+                "running": job.workers > 0,
+                "stopping": job.stopping,
+                "queued": [_cover_info(b) for b in queued],
+                "working": [_cover_info(b) for b in job.working.values()],
+                "finished": [{**_cover_info(b), "outcome": outcome} for b, outcome in job.finished],
+                "removed": [_cover_info(b) for b in self._spinner + self._history if b.cover_removed],
+                "not_looked_up": sum(
+                    b.cover_url is None and b.id not in busy for b in self._spinner + self._history
+                ),
+                "no_cover": sum(
+                    b.cover_url == "" and not b.cover_removed for b in self._spinner + self._history
+                ),
+            }
+
+    def remove_cover(self, book_id: str) -> dict:
+        """Take a book's cover off. Fetching skips it until fetch_covers(book_id)."""
+        with self._lock:
+            book = self._book(book_id)
+            if book is None:
+                raise LibraryError("That book isn't in the library any more.")
+            book.cover_url, book.cover_removed = "", True
+            self._save()
+            return asdict(book)
+
+    def close(self) -> None:
+        # Everything is already saved; only cover lookups can still be running.
+        with self._lock:
+            self._covers.queue.clear()
+        covers.cancel_pending()
+
+    # ----- internals ---------------------------------------------------------
+
+    def _book(self, book_id: str) -> Book | None:
+        return _by_id(self._spinner, book_id) or _by_id(self._history, book_id)
+
+    def _look_up_cover(self, book: Book) -> str:
+        """Ask the cover finder about one book, save the answer and say how it went."""
+        with self._lock:
             query = dict(title=book.title, author=book.author, isbn=book.isbn, isbn13=book.isbn13)
         # Network lookup happens outside the lock so the UI stays responsive.
         try:
             url = self._find_cover(**query)
         except covers.CoverLookupFailed:
-            return ""  # offline or flaky: don't cache, try again next time
+            return COVER_FAILED  # offline or flaky: don't cache, try again next time
         with self._lock:
-            book.cover_url = url
-            self._save()
-        return url
+            if book.cover_url is None:  # unless she removed it while we were looking
+                book.cover_url = url
+                self._save()
+        return COVER_FOUND if url else COVER_NONE
 
-    def close(self) -> None:
-        # Everything is already saved; only cover lookups can still be running.
-        covers.cancel_pending()
-
-    # ----- internals ---------------------------------------------------------
+    def _cover_worker(self) -> None:
+        job = self._covers
+        while True:
+            with self._lock:
+                book = None
+                while job.queue and book is None:
+                    candidate = self._book(job.queue.popleft())
+                    # Skip books removed, or given a cover, since they were queued.
+                    if candidate and candidate.cover_url is None:
+                        book = candidate
+                if book is None:
+                    job.workers -= 1
+                    job.stopping = job.stopping and job.workers > 0
+                    return
+                job.working[book.id] = book
+            try:
+                outcome = self._look_up_cover(book)
+            except Exception:  # a bug in a cover finder mustn't wedge the queue
+                outcome = COVER_FAILED
+            with self._lock:
+                del job.working[book.id]
+                job.finished.insert(0, (book, outcome))
 
     def _to_history(self, book: Book, reason: str, on: str | None = None) -> None:
         book.picked_on = date.today().isoformat() if on is None else on
@@ -301,6 +457,16 @@ def _fill_gaps(target: Book, source: Book) -> None:
     for attr in ("author", "series", "isbn", "isbn13", "goodreads_id"):
         if not getattr(target, attr) and getattr(source, attr):
             setattr(target, attr, getattr(source, attr))
+
+
+def _cover_info(book: Book) -> dict:
+    return {
+        "id": book.id,
+        "title": book.title,
+        "author": book.author,
+        "cover_url": book.cover_url or "",
+        "cover_removed": book.cover_removed,
+    }
 
 
 def _by_id(shelf: list[Book], book_id: str) -> Book | None:

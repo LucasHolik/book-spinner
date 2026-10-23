@@ -2,7 +2,8 @@
 
 Deliberately thin: each method forwards to the Library and replies with
 {"ok": True, "state": <snapshot>, ...} or {"ok": False, "error": "<message>"},
-so the UI only ever has one response shape to handle.
+so the UI only ever has one response shape to handle. The one exception is
+cover_progress, which is polled and leaves out "state" to stay cheap.
 """
 
 from __future__ import annotations
@@ -77,6 +78,19 @@ class Api:
     def remove(self, book_id):
         self._lib.remove(book_id)
 
-    def cover(self, book_id):
-        # Called once per visible book; returns just the URL to keep it cheap.
-        return self._lib.cover(book_id)
+    @_reply
+    def fetch_covers(self, book_id=None, recheck_missing=False):
+        return {"progress": self._lib.fetch_covers(book_id, recheck_missing)}
+
+    @_reply
+    def stop_fetching_covers(self):
+        return {"progress": self._lib.stop_fetching_covers()}
+
+    def cover_progress(self):
+        # Polled every half second while covers are fetching, so it skips the
+        # full state; the UI fetches that once when the run ends.
+        return {"ok": True, "progress": self._lib.cover_progress()}
+
+    @_reply
+    def remove_cover(self, book_id):
+        return {"book": self._lib.remove_cover(book_id)}

@@ -1,3 +1,4 @@
+import http.client
 import threading
 import time
 
@@ -58,3 +59,38 @@ def test_no_new_lookups_after_cancel(monkeypatch):
     with pytest.raises(covers.CoverLookupFailed):
         covers.find_cover_url("Circe")
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ConnectionResetError("reset by peer"), http.client.RemoteDisconnected("closed"), http.client.IncompleteRead(b"")],
+)
+def test_dropped_connections_count_as_network_trouble(monkeypatch, error):
+    def urlopen(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(covers.urllib.request, "urlopen", urlopen)
+    with pytest.raises(covers.CoverLookupFailed):
+        covers.find_cover_url("Circe", isbn13="9780316556347")
+    with pytest.raises(covers.CoverLookupFailed):
+        covers.find_cover_url("Circe")
+
+
+def test_isbn_check_trouble_falls_back_to_title_search(monkeypatch):
+    # Open Library rate-limits its by-ISBN covers, answering 503 or 403 when busy.
+    def isbn_busy(url):
+        raise covers.CoverLookupFailed("HTTP Error 503: Service Unavailable")
+
+    monkeypatch.setattr(covers, "_exists", isbn_busy)
+    monkeypatch.setattr(covers, "_search", lambda title, author: "https://example.test/found.jpg")
+    assert covers.find_cover_url("You Are Here", isbn13="9780063394056") == "https://example.test/found.jpg"
+
+
+def test_lookup_fails_when_isbn_check_and_search_both_fail(monkeypatch):
+    def trouble(*args):
+        raise covers.CoverLookupFailed("no network")
+
+    monkeypatch.setattr(covers, "_exists", trouble)
+    monkeypatch.setattr(covers, "_search", trouble)
+    with pytest.raises(covers.CoverLookupFailed):
+        covers.find_cover_url("You Are Here", isbn13="9780063394056")
