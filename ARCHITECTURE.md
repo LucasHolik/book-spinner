@@ -60,7 +60,8 @@ environment.yml  conda env (python, pywebview, pillow, pytest)
 `Library(path, rng=None, cover_finder=covers.find_cover_url)` holds two
 shelves of `Book`s:
 
-- **spinner**: books on the wheel.
+- **spinner**: books for the wheel. Only the next book of each series is
+  actually on it (see **Series** below); the rest wait their turn.
 - **history**: "Already picked", most recent first. Each book carries a
   `reason` (`"picked"`, `"read-on-goodreads"` or `"reading-on-goodreads"`)
   and `picked_on` date.
@@ -69,10 +70,10 @@ Public interface (all methods are thread-safe and save immediately):
 
 | Method | Does |
 | --- | --- |
-| `snapshot()` | `{"spinner": [...], "history": [...]}` as plain dicts |
+| `snapshot()` | `{"spinner": [...], "history": [...]}` as plain dicts, series gathered together (see **Series**). Each book dict adds `series_name`, `series_number` and `on_wheel` to the stored fields |
 | `add(title, author="")` | adds to spinner; raises `DuplicateBook` if already on either shelf |
 | `import_goodreads(csv_text)` | applies shelf rules, returns `ImportSummary` counts |
-| `pick(exclude_id=None)` | random book from spinner; changes nothing |
+| `pick(exclude_id=None)` | random book from the wheel (spinner books with `on_wheel`); changes nothing |
 | `keep(book_id)` | moves a book from spinner to top of history |
 | `put_back(book_id)` | moves a book from history back to spinner |
 | `remove(book_id)` | deletes from either shelf |
@@ -84,6 +85,17 @@ Public interface (all methods are thread-safe and save immediately):
 
 Hidden inside:
 
+- **Series**: a book's `series` is stored as Goodreads writes it
+  (`"The Hunger Games, #1"`, `"Discworld, #1; Rincewind #1"`);
+  `goodreads.series_position` splits it into name and number (first series
+  only). Series are matched by normalised name (`_series_key`). On the
+  spinner, the lowest-numbered book of each series is `on_wheel`; the others
+  wait (`_wheel`), so keeping or removing it promotes the next, and putting an
+  earlier one back demotes it. Unnumbered books are always on the wheel. In
+  `snapshot()` each list is reordered for display (`_in_series_order`): a
+  series' books sit together, in number order, at the place of the first of
+  them (earliest added / most recently picked). Every book in a series shows
+  the same `series_name`. The save file keeps the real order.
 - **Duplicate matching** (`_same_book`): same Goodreads id / ISBN13 / ISBN, or a
   loose title + author match (case, accents, `&`/`and`, leading articles,
   subtitles, partial author names).
@@ -118,7 +130,9 @@ with a message ready to display.
 
 `parse(csv_text) -> list[GoodreadsRecord]` reads a Goodreads "Export Library"
 CSV. Handles the BOM, `="…"` ISBN quoting, `Title (Series, #1)` splitting
-(`split_series`, also used by `Library.add`) and `YYYY/MM/DD` dates. Raises
+(`split_series`, also used by `Library.add`) and `YYYY/MM/DD` dates.
+`series_position(series)` turns `"Name, #2.5"` into `("Name", "2.5", 2.5)`
+for `Library`'s series rules. Raises
 `NotAGoodreadsExport` for any other CSV.
 
 ### `covers.py` — cover lookup
@@ -152,8 +166,12 @@ Chooses the data file (`BOOK_RANDOMISER_DATA` overrides the default), builds
   `spinTo(bookId)` (a promise), `bookUnderPointer()` and `isSpinning()`.
 - `app.js`: all page behaviour. `call(method, ...args)` is the single path to
   Python: it shows errors as toasts and feeds `res.state` into `setState`,
-  which re-renders everything. The UI keeps no state of its own beyond view
-  concerns (tab, search, open dialog, cover cache, latest cover progress).
+  which re-renders everything. The wheel gets only the `on_wheel` spinner
+  books. The lists show each run of books sharing a `series_name` (already
+  next to each other, in order, from Python) as a collapsible group when it
+  has two or more; waiting books are dimmed and say which number they're
+  waiting for. The UI keeps no state of its own beyond view concerns (tab,
+  search, collapsed series, open dialog, cover cache, latest cover progress).
 
 ## Main flows
 
