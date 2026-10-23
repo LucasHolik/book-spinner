@@ -5,7 +5,8 @@ wheel, spin it, and read whatever it lands on.
 
 - **Add books** by typing a title (and optionally an author).
 - **Import from Goodreads**: "Want to read" books go on the wheel, and books
-  marked **Read** go straight to *Already picked*, so they never come up.
+  marked **Read** or **Currently reading** go straight to *Already picked*, so
+  they never come up.
   Import again whenever you like: books already in the app are skipped.
 - **Spin the wheel** to pick a book. Only when you click **Yay, I'll read it!**
   does it move to *Already picked*, so it can't come up again and later imports

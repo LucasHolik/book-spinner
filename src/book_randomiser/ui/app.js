@@ -88,6 +88,12 @@ function matchesQuery(book) {
   return ui.query.split(/\s+/).every((w) => hay.includes(w));
 }
 
+const HISTORY_LABELS = {
+  picked: "Picked",
+  "read-on-goodreads": "Read on Goodreads",
+  "reading-on-goodreads": "Reading on Goodreads",
+};
+
 function renderRow(book) {
   const li = document.createElement("li");
   li.className = "book";
@@ -104,7 +110,7 @@ function renderRow(book) {
   const meta = [book.author, book.series].filter(Boolean).join(" · ");
   if (meta) text.append(el("p", "book-meta", meta));
   if (ui.tab === "history") {
-    const how = book.reason === "picked" ? "Picked" : "Read on Goodreads";
+    const how = HISTORY_LABELS[book.reason] || "Picked";
     const when = book.picked_on ? ` · ${friendlyDate(book.picked_on)}` : "";
     text.append(el("p", "book-date", how + when));
   }
@@ -523,10 +529,12 @@ function showImportSummary(s) {
   lines.push(`<li><b>${s.added}</b> new ${plural(s.added, "book")} added to the wheel</li>`);
   if (s.marked_read)
     lines.push(`<li><b>${s.marked_read}</b> read ${plural(s.marked_read, "book")} saved to Already picked</li>`);
+  if (s.marked_reading)
+    lines.push(`<li><b>${s.marked_reading}</b> currently reading ${plural(s.marked_reading, "book")} saved to Already picked</li>`);
   if (s.already_known)
     lines.push(`<li><b>${s.already_known}</b> ${plural(s.already_known, "book")} skipped (already here)</li>`);
   if (s.other_shelves)
-    lines.push(`<li><b>${s.other_shelves}</b> on other shelves (e.g. Currently reading) left out</li>`);
+    lines.push(`<li><b>${s.other_shelves}</b> on other shelves (e.g. a DNF shelf) left out</li>`);
   $("#import-summary").innerHTML = lines.join("");
   $("#import-steps").hidden = true;
   $("#import-done").hidden = false;
