@@ -60,7 +60,13 @@
         </button>
       </div>
 
-      <input id="search" class="search" type="search" placeholder="Search books…">
+      <div class="list-tools">
+        <input id="search" class="search" type="search" placeholder="Search books…">
+        <div class="sort" role="group" aria-label="Sort">
+          <button class="sort-btn" data-sort="date"></button>
+          <button class="sort-btn" data-sort="title"></button>
+        </div>
+      </div>
       <ul id="book-list" class="book-list"></ul>
       <p id="list-empty" class="list-empty muted" hidden></p>
     </aside>

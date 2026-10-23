@@ -1,7 +1,8 @@
 """The book library: everything the app knows and does, behind a small interface.
 
     lib = Library(path)
-    lib.snapshot()              -> {"spinner": [...], "history": [...]}
+    lib.snapshot()              -> {"spinner": [...], "history": [...]}, each book a dict
+                                   with "sort_title" and "search_text" added for the UI
     lib.add(title, author)      -> book dict (raises DuplicateBook)
     lib.import_goodreads(text)  -> ImportSummary
     lib.pick(exclude_id)        -> a random book from the spinner (changes nothing)
@@ -130,11 +131,15 @@ class Library:
     # ----- reading -----------------------------------------------------------
 
     def snapshot(self) -> dict:
+        """Both shelves as plain dicts, in stored order (history most recent first).
+
+        Each book also carries two keys for the UI, so it never has to know the
+        matching rules: "sort_title" (compare these to sort A–Z, ignoring case,
+        accents, punctuation and a leading "The"/"A"/"An") and "search_text"
+        (title, author and series folded the same way, articles kept).
+        """
         with self._lock:
-            return {
-                "spinner": [asdict(b) for b in self._spinner],
-                "history": [asdict(b) for b in self._history],
-            }
+            return {shelf: [_for_ui(b) for b in books] for shelf, books in self._shelves().items()}
 
     # ----- changing ----------------------------------------------------------
 
@@ -403,6 +408,9 @@ class Library:
         book.reason = reason
         self._history.insert(0, book)
 
+    def _shelves(self) -> dict[str, list[Book]]:
+        return {"spinner": self._spinner, "history": self._history}
+
     def _find(self, book: Book, shelf: list[Book]) -> Book | None:
         return next((b for b in shelf if _same_book(b, book)), None)
 
@@ -423,7 +431,7 @@ class Library:
 
     def _save(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        data = {"version": 1, **self.snapshot()}
+        data = {"version": 1, **{shelf: [asdict(b) for b in books] for shelf, books in self._shelves().items()}}
         fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=f".{self._path.name}.", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=1)
@@ -463,12 +471,25 @@ def _same_author(a: str, b: str) -> bool:
 
 
 def _norm(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text.casefold().replace("&", " and "))
-    text = "".join(c for c in text if not unicodedata.combining(c))
-    words = re.sub(r"[\W_]+", " ", text).split()
+    words = _fold(text).split()
     if words and words[0] in ("the", "a", "an"):
         words = words[1:]
     return " ".join(words)
+
+
+def _fold(text: str) -> str:
+    """Lower case, no accents, "&" as "and", punctuation as single spaces."""
+    text = unicodedata.normalize("NFKD", text.casefold().replace("&", " and "))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return " ".join(re.sub(r"[\W_]+", " ", text).split())
+
+
+def _for_ui(book: Book) -> dict:
+    return {
+        **asdict(book),
+        "sort_title": _norm(book.title),
+        "search_text": _fold(f"{book.title} {book.author} {book.series}"),
+    }
 
 
 def _fill_gaps(target: Book, source: Book) -> None:
