@@ -13,6 +13,9 @@
       <h1>Book Randomiser</h1>
     </div>
     <div class="topbar-actions">
+      <button id="open-add" class="btn btn-primary">
+        <span aria-hidden="true">＋</span> Add a book
+      </button>
       <button id="open-covers" class="btn btn-secondary">
         <span id="covers-spinner" class="spinner" aria-hidden="true" hidden></span>
         <span id="open-covers-label">Book covers</span>
@@ -31,8 +34,11 @@
         <canvas id="wheel" width="1040" height="1040" aria-hidden="true"></canvas>
         <div id="wheel-empty" class="wheel-empty" hidden>
           <p class="wheel-empty-title">The wheel is empty</p>
-          <p>Add a book on the right, or import your<br>Goodreads “Want to read” shelf.</p>
-          <button id="empty-import" class="btn btn-secondary">Import from Goodreads</button>
+          <p>Add a book, or import your<br>Goodreads “Want to read” shelf.</p>
+          <div class="wheel-empty-actions">
+            <button id="empty-add" class="btn btn-secondary">Add a book</button>
+            <button id="empty-import" class="btn btn-secondary">Import from Goodreads</button>
+          </div>
         </div>
       </div>
       <p id="ticker" class="ticker" aria-live="off">&nbsp;</p>
@@ -42,15 +48,6 @@
 
     <!-- Lists ------------------------------------------------------------>
     <aside class="panel" aria-label="Books">
-      <form id="add-form" class="add-form" autocomplete="off">
-        <h2>Add a book</h2>
-        <input id="add-title" type="text" placeholder="Title" required>
-        <div class="add-row">
-          <input id="add-author" type="text" placeholder="Author (optional)">
-          <button class="btn btn-primary" type="submit">Add</button>
-        </div>
-      </form>
-
       <div class="tabs" role="tablist">
         <button class="tab is-active" role="tab" data-tab="spinner" aria-selected="true">
           On the wheel <span id="count-spinner" class="pill">0</span>
@@ -90,6 +87,19 @@
         <button id="result-reroll" class="btn btn-secondary">Not feeling it, spin again</button>
         <button id="result-close" class="btn btn-ghost">Not now (leave it on the wheel)</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Add a book --------------------------------------------------------->
+  <div id="add" class="overlay" hidden>
+    <div class="dialog add-card" role="dialog" aria-modal="true" aria-labelledby="add-heading">
+      <button class="close" data-close-add aria-label="Close">×</button>
+      <h2 id="add-heading">Add a book</h2>
+      <form id="add-form" class="add-form" autocomplete="off">
+        <input id="add-title" type="text" placeholder="Title" required>
+        <input id="add-author" type="text" placeholder="Author (optional)">
+        <button class="btn btn-primary btn-wide" type="submit">Add to the wheel</button>
+      </form>
     </div>
   </div>
 
