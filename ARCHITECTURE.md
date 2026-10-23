@@ -62,7 +62,8 @@ shelves of `Book`s:
 
 - **spinner**: books on the wheel.
 - **history**: "Already picked", most recent first. Each book carries a
-  `reason` (`"picked"` or `"read-on-goodreads"`) and `picked_on` date.
+  `reason` (`"picked"`, `"read-on-goodreads"` or `"reading-on-goodreads"`)
+  and `picked_on` date.
 
 Public interface (all methods are thread-safe and save immediately):
 
@@ -87,7 +88,9 @@ Hidden inside:
   loose title + author match (case, accents, `&`/`and`, leading articles,
   subtitles, partial author names).
 - **Goodreads import rules**: `to-read` → spinner (unless already known);
-  `read` → history (moved off the spinner if there); other shelves ignored.
+  `read` and `currently-reading` → history (moved off the spinner if there;
+  a currently-reading book is relabelled read once a later import says so);
+  custom shelves ignored.
   Known books get missing details filled in (`_fill_gaps`).
 - **Storage**: JSON with `"version": 1`, written atomically (temp file +
   `os.replace`). A corrupt file is moved to `library.damaged.json` rather than

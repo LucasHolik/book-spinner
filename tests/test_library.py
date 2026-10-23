@@ -75,10 +75,10 @@ def test_add_refuses_book_already_picked(tmp_path):
 def test_import_sorts_shelves(tmp_path):
     lib = make_library(tmp_path)
     summary = lib.import_goodreads(EXPORT)
-    assert (summary.added, summary.marked_read, summary.already_known, summary.other_shelves) == (3, 1, 0, 1)
+    assert (summary.added, summary.marked_read, summary.already_known, summary.other_shelves) == (3, 1, 0, 0)
     state = lib.snapshot()
     assert titles(state["spinner"]) == ["Circe", "Fahrenheit 451", "Normal People"]
-    [read] = state["history"]
+    read = next(b for b in state["history"] if b["title"] == "The Hunger Games")
     assert read["title"] == "The Hunger Games"
     assert read["series"] == "The Hunger Games, #1"
     assert read["reason"] == "read-on-goodreads"
@@ -118,7 +118,52 @@ def test_import_moves_books_read_since_onto_history(tmp_path):
     lib.import_goodreads(EXPORT)
     state = lib.snapshot()
     assert "The Hunger Games" not in titles(state["spinner"])
-    assert titles(state["history"]) == ["The Hunger Games"]
+    assert "The Hunger Games" in titles(state["history"])
+
+
+def test_import_saves_currently_reading_books_to_history(tmp_path):
+    lib = make_library(tmp_path)
+    summary = lib.import_goodreads(EXPORT)
+    assert summary.marked_reading == 1
+    reading = next(b for b in lib.snapshot()["history"] if b["title"].startswith("Atomic Habits"))
+    assert reading["reason"] == "reading-on-goodreads"
+    assert reading["picked_on"] == ""  # Goodreads has no "Date Read" for it yet
+
+
+def test_import_moves_books_started_since_off_the_wheel(tmp_path):
+    lib = make_library(tmp_path)
+    lib.add("Atomic Habits", "James Clear")
+    summary = lib.import_goodreads(EXPORT)
+    assert summary.marked_reading == 1
+    state = lib.snapshot()
+    assert not any(b["title"] == "Atomic Habits" for b in state["spinner"])
+    [reading] = [b for b in state["history"] if b["title"] == "Atomic Habits"]
+    assert reading["reason"] == "reading-on-goodreads"
+
+
+def test_import_marks_finished_books_read_on_reimport(tmp_path):
+    lib = make_library(tmp_path)
+    lib.import_goodreads(EXPORT)
+    finished = EXPORT.replace("currently-reading", "read")
+    summary = lib.import_goodreads(finished)
+    assert (summary.marked_read, summary.marked_reading) == (1, 0)
+    history = lib.snapshot()["history"]
+    assert len(history) == 2
+    assert {b["reason"] for b in history} == {"read-on-goodreads"}
+
+
+def test_import_leaves_out_custom_shelves(tmp_path):
+    lib = make_library(tmp_path)
+    summary = lib.import_goodreads(EXPORT.replace("currently-reading", "did-not-finish"))
+    assert (summary.marked_reading, summary.other_shelves) == (0, 1)
+    assert not any(b["title"].startswith("Atomic Habits") for b in lib.snapshot()["history"])
+
+
+def test_add_explains_book_is_being_read_on_goodreads(tmp_path):
+    lib = make_library(tmp_path)
+    lib.import_goodreads(EXPORT)
+    with pytest.raises(DuplicateBook, match="currently reading on Goodreads"):
+        lib.add("Atomic Habits", "James Clear")
 
 
 def test_import_rejects_other_csv(tmp_path):
@@ -205,7 +250,7 @@ def test_put_back_returns_book_to_spinner(tmp_path):
     state = lib.snapshot()
     back = next(b for b in state["spinner"] if b["id"] == read["id"])
     assert back["picked_on"] == back["reason"] == ""
-    assert state["history"] == []
+    assert read["id"] not in {b["id"] for b in state["history"]}
 
 
 def test_remove_from_either_list(tmp_path):

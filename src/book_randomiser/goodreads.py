@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 TO_READ = "to-read"
 READ = "read"
+CURRENTLY_READING = "currently-reading"
 
 # "The Hunger Games (The Hunger Games, #1)" -> title + series
 _SERIES_RE = re.compile(r"^(?P<title>.*?)\s*\((?P<series>[^()]*#\s*[\d.\-–]+[^()]*)\)\s*$")

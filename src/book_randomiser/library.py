@@ -44,6 +44,18 @@ from . import covers, goodreads
 
 PICKED = "picked"
 READ_ON_GOODREADS = "read-on-goodreads"
+READING_ON_GOODREADS = "reading-on-goodreads"
+
+# Goodreads shelves whose books go straight to history, and why.
+_HISTORY_SHELVES = {
+    goodreads.READ: READ_ON_GOODREADS,
+    goodreads.CURRENTLY_READING: READING_ON_GOODREADS,
+}
+_HISTORY_VERBS = {
+    PICKED: "picked",
+    READ_ON_GOODREADS: "marked as read on Goodreads",
+    READING_ON_GOODREADS: "marked as currently reading on Goodreads",
+}
 
 # How a cover lookup ended, as reported by cover_progress().
 COVER_FOUND = "found"
@@ -72,7 +84,7 @@ class Book:
     added_on: str = field(default_factory=lambda: date.today().isoformat())
     cover_url: str | None = None  # None = not looked up yet, "" = no cover exists
     picked_on: str = ""  # while in history: date picked / read ("" if unknown)
-    reason: str = ""  # PICKED or READ_ON_GOODREADS while in history
+    reason: str = ""  # PICKED, READ_ON_GOODREADS or READING_ON_GOODREADS while in history
     cover_removed: bool = False  # she took the cover off; cover_url is "" until re-fetched
 
     @classmethod
@@ -94,8 +106,9 @@ class _CoverJob:
 class ImportSummary:
     added: int = 0  # new books put on the spinner
     marked_read: int = 0  # read on Goodreads, saved to history so they never come up
+    marked_reading: int = 0  # currently reading on Goodreads, saved to history too
     already_known: int = 0  # to-read books already on the spinner or picked before
-    other_shelves: int = 0  # currently-reading or custom shelves, left alone
+    other_shelves: int = 0  # custom shelves (e.g. a DNF shelf), left alone
 
 
 class Library:
@@ -135,7 +148,7 @@ class Library:
             if existing := self._find(candidate, self._spinner):
                 raise DuplicateBook(f"“{existing.title}” is already on the wheel.")
             if existing := self._find(candidate, self._history):
-                verb = "picked" if existing.reason == PICKED else "marked as read on Goodreads"
+                verb = _HISTORY_VERBS.get(existing.reason, "picked")
                 when = f" on {_friendly_date(existing.picked_on)}" if existing.picked_on else ""
                 raise DuplicateBook(f"“{existing.title}” was already {verb}{when}.")
             self._spinner.append(candidate)
@@ -150,7 +163,7 @@ class Library:
         if not records:
             raise LibraryError("That Goodreads export doesn't contain any books.")
 
-        counts = dict(added=0, marked_read=0, already_known=0, other_shelves=0)
+        counts = dict(added=0, marked_read=0, marked_reading=0, already_known=0, other_shelves=0)
         with self._lock:
             for rec in records:
                 book = Book(
@@ -170,16 +183,21 @@ class Library:
                     else:
                         self._spinner.append(book)
                         counts["added"] += 1
-                elif rec.shelf == goodreads.READ:
+                elif reason := _HISTORY_SHELVES.get(rec.shelf):
+                    count = "marked_read" if reason == READ_ON_GOODREADS else "marked_reading"
                     if in_history:
                         _fill_gaps(in_history, book)
+                        if in_history.reason == READING_ON_GOODREADS and reason == READ_ON_GOODREADS:
+                            # She's finished it since the last import.
+                            in_history.reason, in_history.picked_on = reason, rec.date_read
+                            counts[count] += 1
                         continue
                     if on_spinner:
                         self._spinner.remove(on_spinner)
                         _fill_gaps(on_spinner, book)
                         book = on_spinner
-                    self._to_history(book, READ_ON_GOODREADS, on=rec.date_read)
-                    counts["marked_read"] += 1
+                    self._to_history(book, reason, on=rec.date_read)
+                    counts[count] += 1
                 else:
                     counts["other_shelves"] += 1
             self._save()
