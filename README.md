@@ -36,6 +36,10 @@ builds **Book Randomiser.app** in `~/Applications` (Finder → your home folder 
 Applications). Drag it to the Dock to keep it handy. Run the script again after
 changing the code.
 
+If Book Randomiser is already installed (this version or an older one), the
+script lists every copy it finds and asks before overwriting. Add `--yes` to
+skip the question.
+
 The book list is saved in
 `~/Library/Application Support/Book Randomiser/library.json`.
 
