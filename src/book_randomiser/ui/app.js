@@ -6,8 +6,8 @@ const ui = {
   state: { spinner: [], history: [] },
   tab: "spinner",
   query: "",
-  // Per tab: "date" (when added / when picked) or "title", and "asc" or "desc".
-  sort: { spinner: { by: "date", dir: "asc" }, history: { by: "date", dir: "desc" } },
+  // Per tab: "date" (when picked; history only) or "title", and "asc" or "desc".
+  sort: { spinner: { by: "title", dir: "asc" }, history: { by: "date", dir: "desc" } },
   current: null, // book shown in the result card
   covers: new Map(), // id -> url ("" = none); mirrors cover_url, patched while fetching
   coverJob: null, // latest cover_progress from Python
@@ -102,8 +102,8 @@ function sortLabel(by, dir) {
 }
 
 function defaultDir(by) {
-  // What a sort button gives on its first click: A–Z, oldest added, newest picked.
-  return by === "date" && ui.tab === "history" ? "desc" : "asc";
+  // What a sort button gives on its first click: A–Z, or newest picked first.
+  return by === "date" ? "desc" : "asc";
 }
 
 function sortBooks(books) {
@@ -113,8 +113,7 @@ function sortBooks(books) {
     const sorted = [...books].sort((a, b) => cmp(a.sort_title, b.sort_title));
     return dir === "asc" ? sorted : sorted.reverse();
   }
-  if (ui.tab === "spinner") return dir === "asc" ? books : [...books].reverse(); // stored in order added
-  // History: by date picked, books with no date (some Goodreads reads) always last.
+  // By date picked, books with no date (some Goodreads reads) always last.
   const dated = books.filter((b) => b.picked_on).sort((a, b) => cmp(b.picked_on, a.picked_on));
   if (dir === "asc") dated.reverse();
   return [...dated, ...books.filter((b) => !b.picked_on)];
@@ -124,12 +123,13 @@ function renderSort() {
   const current = ui.sort[ui.tab];
   document.querySelectorAll(".sort-btn").forEach((btn) => {
     const by = btn.dataset.sort;
+    btn.hidden = by === "date" && ui.tab === "spinner"; // the wheel only sorts by title
     const active = current.by === by;
     // The active button shows the current order; the other shows what clicking it gives.
     btn.textContent = sortLabel(by, active ? current.dir : defaultDir(by));
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-pressed", String(active));
-    const what = by === "title" ? "title" : ui.tab === "spinner" ? "date added" : "date picked";
+    const what = by === "title" ? "title" : "date picked";
     btn.title = active ? `Sorted by ${what}. Click to reverse.` : `Sort by ${what}`;
   });
 }

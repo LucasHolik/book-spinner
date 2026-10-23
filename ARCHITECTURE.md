@@ -159,9 +159,9 @@ Chooses the data file (`BOOK_RANDOMISER_DATA` overrides the default), builds
   which re-renders everything. The UI keeps no state of its own beyond view
   concerns (tab, search, sort per tab, open dialog, cover cache, latest cover
   progress). Search folds the query the same way and matches each word inside
-  `search_text`. Each tab has two sort buttons, date and title; clicking the
-  active one reverses it. Wheel dates are the stored (added) order; history
-  sorts by `picked_on`, with undated books always last.
+  `search_text`. The wheel tab sorts A–Z by default and has one sort button
+  (A–Z ↔ Z–A); Already picked also has a date button (by `picked_on`, undated
+  books always last). Clicking the active button reverses it.
 
 ## Main flows
 
