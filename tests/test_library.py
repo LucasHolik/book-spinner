@@ -267,6 +267,47 @@ def test_remove_from_either_list(tmp_path):
     assert len(state["spinner"]) == 1 and state["history"] == []
 
 
+# ----- sorting & searching ---------------------------------------------------------
+
+
+def test_snapshot_gives_each_book_a_sort_title(tmp_path):
+    lib = make_library(tmp_path)
+    for title in ("the Secret History", "Émile", "A Little Life", "“Beloved”", "Circe"):
+        lib.add(title)
+    lib.keep(lib.add("An Unkindness of Ghosts")["id"])
+    state = lib.snapshot()
+    ordered = sorted(state["spinner"], key=lambda b: b["sort_title"])
+    assert [b["title"] for b in ordered] == [
+        "“Beloved”",
+        "Circe",
+        "Émile",
+        "A Little Life",
+        "the Secret History",
+    ]
+    assert state["history"][0]["sort_title"] == "unkindness of ghosts"
+
+
+def test_snapshot_gives_each_book_folded_search_text(tmp_path):
+    lib = make_library(tmp_path)
+    lib.add("Les Misérables (Les Mis, #1)", "Victor  Hugo")
+    lib.add("The Hobbit", "J.R.R. Tolkien")
+    lib.add("Pride & Prejudice")
+    les_mis, hobbit, pride = lib.snapshot()["spinner"]
+    assert les_mis["search_text"] == "les miserables victor hugo les mis 1"
+    assert hobbit["search_text"] == "the hobbit j r r tolkien"
+    assert pride["search_text"] == "pride and prejudice"
+
+
+def test_sort_and_search_keys_are_not_saved(tmp_path):
+    lib = make_library(tmp_path)
+    lib.keep(lib.add("Circe")["id"])
+    lib.add("Beloved")
+    saved = json.loads((tmp_path / "library.json").read_text())
+    assert len(saved["spinner"]) == len(saved["history"]) == 1
+    for book in saved["spinner"] + saved["history"]:
+        assert "sort_title" not in book and "search_text" not in book
+
+
 # ----- covers & storage --------------------------------------------------------------
 
 

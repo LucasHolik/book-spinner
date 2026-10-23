@@ -83,3 +83,11 @@ def test_fetch_covers_can_recheck_books_with_no_cover(tmp_path):
     res = api.fetch_covers(None, True)
     assert res["ok"] and [b["title"] for b in res["progress"]["queued"] + res["progress"]["working"]] == ["Circe"]
     wait_until_idle(api)
+
+
+def test_state_includes_sort_and_search_keys(tmp_path):
+    api = make_api(tmp_path)
+    api.add("The Hobbit", "Tolkien")
+    [book] = api.state()["state"]["spinner"]
+    assert book["sort_title"] == "hobbit"
+    assert book["search_text"] == "the hobbit tolkien"

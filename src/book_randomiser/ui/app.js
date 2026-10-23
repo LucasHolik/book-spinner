@@ -6,6 +6,8 @@ const ui = {
   state: { spinner: [], history: [] },
   tab: "spinner",
   query: "",
+  // Per tab: "date" (when added / when picked) or "title", and "asc" or "desc".
+  sort: { spinner: { by: "date", dir: "asc" }, history: { by: "date", dir: "desc" } },
   current: null, // book shown in the result card
   covers: new Map(), // id -> url ("" = none); mirrors cover_url, patched while fetching
   coverJob: null, // latest cover_progress from Python
@@ -71,7 +73,8 @@ function render() {
     t.setAttribute("aria-selected", String(active));
   });
 
-  const books = ui.state[ui.tab].filter(matchesQuery);
+  renderSort();
+  const books = sortBooks(ui.state[ui.tab].filter(matchesQuery));
   const list = $("#book-list");
   list.replaceChildren(...books.map(renderRow));
 
@@ -83,9 +86,52 @@ function render() {
 }
 
 function matchesQuery(book) {
-  if (!ui.query) return true;
-  const hay = `${book.title} ${book.author} ${book.series}`.toLowerCase();
-  return ui.query.split(/\s+/).every((w) => hay.includes(w));
+  // search_text comes folded from Python (no accents or punctuation); fold the query to match.
+  const words = ui.query
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/&/g, " and ")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+  return words.every((w) => book.search_text.includes(w));
+}
+
+function sortLabel(by, dir) {
+  if (by === "title") return dir === "asc" ? "A–Z" : "Z–A";
+  return dir === "asc" ? "Oldest first" : "Newest first";
+}
+
+function defaultDir(by) {
+  // What a sort button gives on its first click: A–Z, oldest added, newest picked.
+  return by === "date" && ui.tab === "history" ? "desc" : "asc";
+}
+
+function sortBooks(books) {
+  const { by, dir } = ui.sort[ui.tab];
+  const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  if (by === "title") {
+    const sorted = [...books].sort((a, b) => cmp(a.sort_title, b.sort_title));
+    return dir === "asc" ? sorted : sorted.reverse();
+  }
+  if (ui.tab === "spinner") return dir === "asc" ? books : [...books].reverse(); // stored in order added
+  // History: by date picked, books with no date (some Goodreads reads) always last.
+  const dated = books.filter((b) => b.picked_on).sort((a, b) => cmp(b.picked_on, a.picked_on));
+  if (dir === "asc") dated.reverse();
+  return [...dated, ...books.filter((b) => !b.picked_on)];
+}
+
+function renderSort() {
+  const current = ui.sort[ui.tab];
+  document.querySelectorAll(".sort-btn").forEach((btn) => {
+    const by = btn.dataset.sort;
+    const active = current.by === by;
+    // The active button shows the current order; the other shows what clicking it gives.
+    btn.textContent = sortLabel(by, active ? current.dir : defaultDir(by));
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", String(active));
+    const what = by === "title" ? "title" : ui.tab === "spinner" ? "date added" : "date picked";
+    btn.title = active ? `Sorted by ${what}. Click to reverse.` : `Sort by ${what}`;
+  });
 }
 
 const HISTORY_LABELS = {
@@ -515,6 +561,15 @@ $("#search").addEventListener("input", (e) => {
   ui.query = e.target.value.trim().toLowerCase();
   render();
 });
+document.querySelectorAll(".sort-btn").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    const sort = ui.sort[ui.tab];
+    const by = btn.dataset.sort;
+    if (sort.by === by) sort.dir = sort.dir === "asc" ? "desc" : "asc";
+    else Object.assign(sort, { by, dir: defaultDir(by) });
+    render();
+  }),
+);
 
 // ----- importing ---------------------------------------------------------------
 

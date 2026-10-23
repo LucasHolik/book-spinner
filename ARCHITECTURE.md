@@ -69,7 +69,7 @@ Public interface (all methods are thread-safe and save immediately):
 
 | Method | Does |
 | --- | --- |
-| `snapshot()` | `{"spinner": [...], "history": [...]}` as plain dicts |
+| `snapshot()` | `{"spinner": [...], "history": [...]}` as plain dicts, each with `sort_title` and `search_text` added for the UI (not saved) |
 | `add(title, author="")` | adds to spinner; raises `DuplicateBook` if already on either shelf |
 | `import_goodreads(csv_text)` | applies shelf rules, returns `ImportSummary` counts |
 | `pick(exclude_id=None)` | random book from spinner; changes nothing |
@@ -92,6 +92,10 @@ Hidden inside:
   a currently-reading book is relabelled read once a later import says so);
   custom shelves ignored.
   Known books get missing details filled in (`_fill_gaps`).
+- **Sort & search keys** (`_for_ui`): `sort_title` is the title folded like
+  duplicate matching (`_norm`: case, accents, punctuation, leading article
+  dropped), so plain string comparison sorts A–Z. `search_text` is title,
+  author and series folded the same way but keeping articles (`_fold`).
 - **Storage**: JSON with `"version": 1`, written atomically (temp file +
   `os.replace`). A corrupt file is moved to `library.damaged.json` rather than
   overwritten. `Book.from_dict` ignores unknown keys.
@@ -153,7 +157,11 @@ Chooses the data file (`BOOK_RANDOMISER_DATA` overrides the default), builds
 - `app.js`: all page behaviour. `call(method, ...args)` is the single path to
   Python: it shows errors as toasts and feeds `res.state` into `setState`,
   which re-renders everything. The UI keeps no state of its own beyond view
-  concerns (tab, search, open dialog, cover cache, latest cover progress).
+  concerns (tab, search, sort per tab, open dialog, cover cache, latest cover
+  progress). Search folds the query the same way and matches each word inside
+  `search_text`. Each tab has two sort buttons, date and title; clicking the
+  active one reverses it. Wheel dates are the stored (added) order; history
+  sorts by `picked_on`, with undated books always last.
 
 ## Main flows
 
