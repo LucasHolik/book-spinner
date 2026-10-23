@@ -1,0 +1,157 @@
+# Architecture
+
+Book Randomiser is a single-user Mac desktop app. A Python process owns all
+data and logic; a web page rendered by [pywebview](https://pywebview.flowrl.com)
+is the window. The two talk through pywebview's JS bridge
+(`window.pywebview.api`).
+
+```
+┌──────────────── ui/ (HTML/CSS/JS in a pywebview window) ───────────────┐
+│  app.js  — state, rendering, dialogs, import, covers, toasts           │
+│  wheel.js — the canvas wheel (createWheel)                             │
+└───────────────────────────────┬────────────────────────────────────────┘
+                                │ window.pywebview.api.<method>()
+                                ▼
+                 api.py — Api: thin bridge, one reply shape
+                                │
+                                ▼
+          library.py — Library: all rules, state and storage
+                 │                         │
+                 ▼                         ▼
+     goodreads.py — parse CSV    covers.py — Open Library lookup
+                 │
+                 ▼
+  ~/Library/Application Support/Book Randomiser/library.json
+```
+
+Dependencies only point downwards. `library.py` knows nothing about the UI or
+pywebview; `goodreads.py` and `covers.py` know nothing about `Library`.
+
+## Layout
+
+```
+src/book_randomiser/
+  __main__.py    entry point: builds Library + Api, opens the window
+  api.py         Api class exposed to JS
+  library.py     Library, Book, ImportSummary, LibraryError, matching rules
+  goodreads.py   Goodreads export CSV → GoodreadsRecord list
+  covers.py      title/author/ISBN → Open Library cover URL
+  ui/
+    index.html   markup for the main layout and dialogs
+    style.css    all styling
+    wheel.js     createWheel(): drawing, spin animation, tick sound
+    app.js       everything else on the page
+tests/
+  test_library.py                     tests for Library (and through it, goodreads)
+  fixtures/goodreads_library_export.csv
+scripts/
+  install.sh     creates the conda env, installs the package, builds the .app
+  make_icon.py   draws the app icon (Pillow) and writes AppIcon.icns
+pyproject.toml   package metadata, entry point, pytest config
+environment.yml  conda env (python, pywebview, pillow, pytest)
+```
+
+## Modules
+
+### `library.py` — the core
+
+`Library(path, rng=None, cover_finder=covers.find_cover_url)` holds two
+shelves of `Book`s:
+
+- **spinner**: books on the wheel.
+- **history**: "Already picked", most recent first. Each book carries a
+  `reason` (`"picked"` or `"read-on-goodreads"`) and `picked_on` date.
+
+Public interface (all methods are thread-safe and save immediately):
+
+| Method | Does |
+| --- | --- |
+| `snapshot()` | `{"spinner": [...], "history": [...]}` as plain dicts |
+| `add(title, author="")` | adds to spinner; raises `DuplicateBook` if already on either shelf |
+| `import_goodreads(csv_text)` | applies shelf rules, returns `ImportSummary` counts |
+| `pick(exclude_id=None)` | random book from spinner; changes nothing |
+| `keep(book_id)` | moves a book from spinner to top of history |
+| `put_back(book_id)` | moves a book from history back to spinner |
+| `remove(book_id)` | deletes from either shelf |
+| `cover(book_id)` | cover URL (`""` if none), looked up once and cached |
+
+Hidden inside:
+
+- **Duplicate matching** (`_same_book`): same Goodreads id / ISBN13 / ISBN, or a
+  loose title + author match (case, accents, `&`/`and`, leading articles,
+  subtitles, partial author names).
+- **Goodreads import rules**: `to-read` → spinner (unless already known);
+  `read` → history (moved off the spinner if there); other shelves ignored.
+  Known books get missing details filled in (`_fill_gaps`).
+- **Storage**: JSON with `"version": 1`, written atomically (temp file +
+  `os.replace`). A corrupt file is moved to `library.damaged.json` rather than
+  overwritten. `Book.from_dict` ignores unknown keys.
+- **Cover caching**: `cover_url` is `None` (not looked up), `""` (no cover) or
+  a URL. Network failures aren't cached so they're retried later. Lookups run
+  outside the lock.
+
+Errors meant for the user are `LibraryError` (and subclass `DuplicateBook`)
+with a message ready to display.
+
+### `goodreads.py` — import format
+
+`parse(csv_text) -> list[GoodreadsRecord]` reads a Goodreads "Export Library"
+CSV. Handles the BOM, `="…"` ISBN quoting, `Title (Series, #1)` splitting
+(`split_series`, also used by `Library.add`) and `YYYY/MM/DD` dates. Raises
+`NotAGoodreadsExport` for any other CSV.
+
+### `covers.py` — cover lookup
+
+`find_cover_url(title, author, isbn, isbn13) -> str` tries Open Library's
+ISBN covers, then its search API. Returns `""` when no cover exists and raises
+`CoverLookupFailed` on network trouble. A semaphore limits it to 4 concurrent
+requests.
+
+### `api.py` — the bridge
+
+`Api` wraps a `Library`. Every method (except `cover`) is decorated with
+`_reply`, which returns either `{"ok": True, "state": <snapshot>, ...extra}` or
+`{"ok": False, "error": "<message>"}` for a `LibraryError`. `cover` returns a
+bare URL string because the UI calls it once per visible book. The only
+non-forwarding logic is the native file dialog in `choose_goodreads_file`.
+
+### `__main__.py` — wiring
+
+Chooses the data file (`BOOK_RANDOMISER_DATA` overrides the default), builds
+`Library` → `Api`, creates the pywebview window and starts it
+(`BOOK_RANDOMISER_DEBUG` enables the web inspector).
+
+### `ui/` — the window
+
+- `wheel.js`: `createWheel(canvas, { onTick })` returns `setBooks(books)`,
+  `spinTo(bookId)` (a promise), `bookUnderPointer()` and `isSpinning()`.
+- `app.js`: all page behaviour. `call(method, ...args)` is the single path to
+  Python: it shows errors as toasts and feeds `res.state` into `setState`,
+  which re-renders everything. The UI keeps no state of its own beyond view
+  concerns (tab, search, open dialog, cover cache).
+
+## Main flows
+
+- **Start**: `pywebviewready` → `call("state")` → render.
+- **Spin**: `pick(exclude_id)` → `wheel.spinTo(id)` → result card. "Yay" calls
+  `keep`; "spin again" calls `pick` excluding the current book; "Not now" just
+  closes the card.
+- **Import**: native file dialog (`choose_goodreads_file`) or drag-and-drop
+  (`import_goodreads_text`) → `Library.import_goodreads` → summary dialog.
+- **Covers**: an `IntersectionObserver` requests `cover(id)` for rows as they
+  scroll into view.
+
+## Tests
+
+`pytest` (configured in `pyproject.toml`) runs `tests/`. Tests build a
+`Library` on `tmp_path` with a seeded `random.Random` and a fake
+`cover_finder`, so they never touch the network or the real library. The UI,
+`api.py` and `covers.py` currently have no direct tests.
+
+## Build & install
+
+`scripts/install.sh` creates/updates the `book-randomiser` conda env, `pip
+install`s the package, and assembles `~/Applications/Book Randomiser.app` by
+hand: a launcher script plus a symlink to the env's Python (so macOS shows the
+app's name and icon rather than "Python"), an `Info.plist`, and an icon from
+`make_icon.py`.
