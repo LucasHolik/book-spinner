@@ -12,9 +12,15 @@
       <span class="brand-mark" aria-hidden="true">📚</span>
       <h1>Book Randomiser</h1>
     </div>
-    <button id="open-import" class="btn btn-secondary">
-      <span aria-hidden="true">⇪</span> Import from Goodreads
-    </button>
+    <div class="topbar-actions">
+      <button id="open-covers" class="btn btn-secondary">
+        <span id="covers-spinner" class="spinner" aria-hidden="true" hidden></span>
+        <span id="open-covers-label">Book covers</span>
+      </button>
+      <button id="open-import" class="btn btn-secondary">
+        <span aria-hidden="true">⇪</span> Import from Goodreads
+      </button>
+    </div>
   </header>
 
   <main class="layout">
@@ -104,6 +110,48 @@
         <ul id="import-summary" class="summary"></ul>
         <button class="btn btn-primary btn-wide" data-close>Done</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Covers ------------------------------------------------------------->
+  <div id="covers" class="overlay" hidden>
+    <div class="dialog covers-card" role="dialog" aria-modal="true" aria-labelledby="covers-title">
+      <button class="close" data-close-covers aria-label="Close">×</button>
+      <h2 id="covers-title">Book covers</h2>
+      <p id="covers-status" class="covers-status"></p>
+      <div class="progress" aria-hidden="true"><div id="covers-bar" class="progress-bar"></div></div>
+      <div class="covers-buttons">
+        <button id="covers-start" class="btn btn-primary">Fetch book covers</button>
+        <button id="covers-recheck" class="btn btn-secondary" title="In case Open Library has added one since">
+          Check again for books with no cover
+        </button>
+        <button id="covers-stop" class="btn btn-secondary">Stop fetching</button>
+      </div>
+      <section id="covers-working-section" class="covers-section">
+        <h3>Fetching now</h3>
+        <ul id="covers-working" class="job-list"></ul>
+      </section>
+      <div class="covers-columns">
+        <section class="covers-section">
+          <h3>Up next <span id="covers-queued-count" class="pill">0</span></h3>
+          <ul id="covers-queued" class="job-list"></ul>
+          <p id="covers-queued-empty" class="muted small">Nothing waiting.</p>
+        </section>
+        <section class="covers-section">
+          <h3>Done <span id="covers-finished-count" class="pill">0</span></h3>
+          <ul id="covers-finished" class="job-list"></ul>
+          <p id="covers-finished-empty" class="muted small">Nothing yet.</p>
+        </section>
+      </div>
+      <section id="covers-removed-section" class="covers-section" hidden>
+        <h3>Manually removed covers <span id="covers-removed-count" class="pill">0</span></h3>
+        <ul id="covers-removed" class="job-list removed-list"></ul>
+      </section>
+      <p class="muted small covers-note">
+        Covers come from Open Library. Closing this window doesn’t stop fetching. To take a cover
+        off a book, hover over it in the list and click 🖼. It’ll wait here, and won’t be fetched
+        again unless you click <b>Fetch again</b>.
+      </p>
     </div>
   </div>
 
