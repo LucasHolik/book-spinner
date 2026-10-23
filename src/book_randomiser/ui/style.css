@@ -240,7 +240,22 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-so
 }
 .tab.is-active .pill { background: var(--accent); color: var(--accent-ink); }
 
-.search { margin-bottom: 8px; }
+.list-tools { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.search { flex: 1; min-width: 0; }
+.sort { display: flex; gap: 2px; flex-shrink: 0; }
+.sort-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  padding: 7px 9px;
+  border-radius: 8px;
+  font: 600 12px/1.2 inherit;
+  font-family: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sort-btn:hover { background: var(--bg); color: var(--ink); }
+.sort-btn.is-active { background: var(--accent-soft); color: var(--ink); }
 
 .book-list {
   list-style: none;

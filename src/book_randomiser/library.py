@@ -1,7 +1,8 @@
 """The book library: everything the app knows and does, behind a small interface.
 
     lib = Library(path)
-    lib.snapshot()              -> {"spinner": [...], "history": [...]}, series grouped
+    lib.snapshot()              -> {"spinner": [...], "history": [...]}, each book a dict
+                                   with UI keys added; each series gathered in order
     lib.add(title, author)      -> book dict (raises DuplicateBook)
     lib.import_goodreads(text)  -> ImportSummary
     lib.pick(exclude_id)        -> a random book from the wheel (changes nothing)
@@ -133,21 +134,27 @@ class Library:
     # ----- reading -----------------------------------------------------------
 
     def snapshot(self) -> dict:
-        """Both lists as plain dicts, ready to show.
+        """Both shelves as plain dicts, in stored order (history most recent first),
+        except that each series' books sit together, in series order, where
+        the first of them is.
 
-        Books in the same series sit together in series order, where the first
-        of them would otherwise be (earliest added on the spinner, most recent
-        in history). Each book also has "series_name" and "series_number"
-        ("" if not in a series; the name is the same for every book in a
-        series) and "on_wheel": False for spinner books waiting for an earlier
-        book in their series, and for every history book.
+        Each book also carries keys for the UI, so it never has to know the
+        matching or series rules:
+        - "sort_title": compare these to sort A–Z, ignoring case, accents,
+          punctuation and a leading "The"/"A"/"An".
+        - "search_text": title, author and series folded the same way, articles kept.
+        - "series_name", "series_number": "" if not in a series. The name is
+          the same for every book in a series.
+        - "series_sort": the series name folded like sort_title ("" if none).
+        - "on_wheel": False for spinner books waiting for an earlier book in
+          their series, and for every history book.
         """
         with self._lock:
             on_wheel = {b.id for b in self._wheel()}
             names = _series_names(self._spinner + self._history)
             return {
-                "spinner": [_shown(b, b.id in on_wheel, names) for b in _in_series_order(self._spinner)],
-                "history": [_shown(b, False, names) for b in _in_series_order(self._history)],
+                shelf: [_for_ui(b, b.id in on_wheel, names) for b in _in_series_order(books)]
+                for shelf, books in self._shelves().items()
             }
 
     # ----- changing ----------------------------------------------------------
@@ -430,6 +437,9 @@ class Library:
             if _series_order(b) is None or first.get(_series_key(b)) is b
         ]
 
+    def _shelves(self) -> dict[str, list[Book]]:
+        return {"spinner": self._spinner, "history": self._history}
+
     def _find(self, book: Book, shelf: list[Book]) -> Book | None:
         return next((b for b in shelf if _same_book(b, book)), None)
 
@@ -450,11 +460,7 @@ class Library:
 
     def _save(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        data = {
-            "version": 1,
-            "spinner": [asdict(b) for b in self._spinner],
-            "history": [asdict(b) for b in self._history],
-        }
+        data = {"version": 1, **{shelf: [asdict(b) for b in books] for shelf, books in self._shelves().items()}}
         fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=f".{self._path.name}.", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=1)
@@ -494,12 +500,30 @@ def _same_author(a: str, b: str) -> bool:
 
 
 def _norm(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text.casefold().replace("&", " and "))
-    text = "".join(c for c in text if not unicodedata.combining(c))
-    words = re.sub(r"[\W_]+", " ", text).split()
+    words = _fold(text).split()
     if words and words[0] in ("the", "a", "an"):
         words = words[1:]
     return " ".join(words)
+
+
+def _fold(text: str) -> str:
+    """Lower case, no accents, "&" as "and", punctuation as single spaces."""
+    text = unicodedata.normalize("NFKD", text.casefold().replace("&", " and "))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return " ".join(re.sub(r"[\W_]+", " ", text).split())
+
+
+def _for_ui(book: Book, on_wheel: bool, names: dict[str, str]) -> dict:
+    name = names.get(_series_key(book), "")
+    return {
+        **asdict(book),
+        "sort_title": _norm(book.title),
+        "search_text": _fold(f"{book.title} {book.author} {book.series}"),
+        "series_name": name,
+        "series_number": goodreads.series_position(book.series)[1] if book.series else "",
+        "series_sort": _norm(name),
+        "on_wheel": on_wheel,
+    }
 
 
 def _fill_gaps(target: Book, source: Book) -> None:
@@ -549,12 +573,6 @@ def _series_names(books: list[Book]) -> dict[str, str]:
         if key := _series_key(book):
             names.setdefault(key, goodreads.series_position(book.series)[0])
     return names
-
-
-def _shown(book: Book, on_wheel: bool, names: dict[str, str]) -> dict:
-    number = goodreads.series_position(book.series)[1] if book.series else ""
-    name = names.get(_series_key(book), "")
-    return {**asdict(book), "series_name": name, "series_number": number, "on_wheel": on_wheel}
 
 
 def _cover_info(book: Book) -> dict:

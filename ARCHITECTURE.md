@@ -70,7 +70,7 @@ Public interface (all methods are thread-safe and save immediately):
 
 | Method | Does |
 | --- | --- |
-| `snapshot()` | `{"spinner": [...], "history": [...]}` as plain dicts, series gathered together (see **Series**). Each book dict adds `series_name`, `series_number` and `on_wheel` to the stored fields |
+| `snapshot()` | `{"spinner": [...], "history": [...]}` as plain dicts, series gathered together (see **Series**). Each book dict adds UI keys that aren't saved: `sort_title`, `search_text`, `series_name`, `series_number`, `series_sort` and `on_wheel` |
 | `add(title, author="")` | adds to spinner; raises `DuplicateBook` if already on either shelf |
 | `import_goodreads(csv_text)` | applies shelf rules, returns `ImportSummary` counts |
 | `pick(exclude_id=None)` | random book from the wheel (spinner books with `on_wheel`); changes nothing |
@@ -95,7 +95,8 @@ Hidden inside:
   `snapshot()` each list is reordered for display (`_in_series_order`): a
   series' books sit together, in number order, at the place of the first of
   them (earliest added / most recently picked). Every book in a series shows
-  the same `series_name`. The save file keeps the real order.
+  the same `series_name`; `series_sort` is that name folded like `sort_title`,
+  so the UI can sort a whole series by it. The save file keeps the real order.
 - **Duplicate matching** (`_same_book`): same Goodreads id / ISBN13 / ISBN, or a
   loose title + author match (case, accents, `&`/`and`, leading articles,
   subtitles, partial author names).
@@ -104,6 +105,10 @@ Hidden inside:
   a currently-reading book is relabelled read once a later import says so);
   custom shelves ignored.
   Known books get missing details filled in (`_fill_gaps`).
+- **Sort & search keys** (`_for_ui`): `sort_title` is the title folded like
+  duplicate matching (`_norm`: case, accents, punctuation, leading article
+  dropped), so plain string comparison sorts A–Z. `search_text` is title,
+  author and series folded the same way but keeping articles (`_fold`).
 - **Storage**: JSON with `"version": 1`, written atomically (temp file +
   `os.replace`). A corrupt file is moved to `library.damaged.json` rather than
   overwritten. `Book.from_dict` ignores unknown keys.
@@ -167,11 +172,17 @@ Chooses the data file (`BOOK_RANDOMISER_DATA` overrides the default), builds
 - `app.js`: all page behaviour. `call(method, ...args)` is the single path to
   Python: it shows errors as toasts and feeds `res.state` into `setState`,
   which re-renders everything. The wheel gets only the `on_wheel` spinner
-  books. The lists show each run of books sharing a `series_name` (already
-  next to each other, in order, from Python) as a collapsible group when it
-  has two or more; waiting books are dimmed and say which number they're
-  waiting for. The UI keeps no state of its own beyond view concerns (tab,
-  search, collapsed series, open dialog, cover cache, latest cover progress).
+  books. The UI keeps no state of its own beyond view concerns (tab, search,
+  sort per tab, collapsed series, open dialog, cover cache, latest cover
+  progress). Search folds the query the same way and matches each word inside
+  `search_text`. The lists show each run of books sharing a `series_name`
+  (already next to each other, in order, from Python) as a collapsible group
+  when it has two or more; waiting books are dimmed and say which number
+  they're waiting for. The wheel tab sorts A–Z by default and has one sort
+  button (A–Z ↔ Z–A); Already picked also has a date button (by `picked_on`,
+  undated books always last). Clicking the active button reverses it. A
+  series group sorts as one item (by `series_sort`, or by its newest date,
+  oldest when reversed) and keeps reading order inside.
 
 ## Main flows
 
