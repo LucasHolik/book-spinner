@@ -154,4 +154,7 @@ Chooses the data file (`BOOK_RANDOMISER_DATA` overrides the default), builds
 install`s the package, and assembles `~/Applications/Book Randomiser.app` by
 hand: a launcher script plus a symlink to the env's Python (so macOS shows the
 app's name and icon rather than "Python"), an `Info.plist`, and an icon from
-`make_icon.py`.
+`make_icon.py`. Before changing anything it looks for existing copies
+(by bundle id `local.book-randomiser` via Spotlight, plus `~/Applications` and
+`/Applications`), lists them with their versions, and asks before overwriting
+unless run with `--yes`. The bundle version comes from `pyproject.toml`.
