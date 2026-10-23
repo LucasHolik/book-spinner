@@ -9,6 +9,7 @@
     lib.put_back(book_id)       -> moves a book from history back onto the spinner
     lib.remove(book_id)         -> deletes a book from either list
     lib.cover(book_id)          -> cover image URL ("" if none), cached
+    lib.close()                 -> the app is quitting: abandon pending cover lookups
 
 Callers never deal with storage, duplicate detection, Goodreads quirks or
 cover lookups — those all live in here. Every method is thread-safe and
@@ -217,6 +218,10 @@ class Library:
             self._save()
         return url
 
+    def close(self) -> None:
+        # Everything is already saved; only cover lookups can still be running.
+        covers.cancel_pending()
+
     # ----- internals ---------------------------------------------------------
 
     def _to_history(self, book: Book, reason: str, on: str | None = None) -> None:
@@ -228,6 +233,9 @@ class Library:
         return next((b for b in shelf if _same_book(b, book)), None)
 
     def _load(self) -> None:
+        # A save cut short (by a force quit, say) leaves its temp file behind.
+        for stray in self._path.parent.glob(f".{self._path.name}.*.tmp"):
+            stray.unlink(missing_ok=True)
         if not self._path.exists():
             return
         try:
@@ -242,7 +250,7 @@ class Library:
     def _save(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         data = {"version": 1, **self.snapshot()}
-        fd, tmp = tempfile.mkstemp(dir=self._path.parent, suffix=".tmp")
+        fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=f".{self._path.name}.", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False, indent=1)
         os.replace(tmp, self._path)

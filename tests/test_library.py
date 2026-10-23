@@ -255,6 +255,13 @@ def test_damaged_save_file_is_kept_aside(tmp_path):
     assert (tmp_path / "library.damaged.json").read_text() == "{not json"
 
 
+def test_leftover_temp_files_are_cleaned_up(tmp_path):
+    (tmp_path / ".library.json.abc123.tmp").write_text("{half a save")
+    (tmp_path / "unrelated.tmp").write_text("not ours")
+    make_library(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["unrelated.tmp"]
+
+
 def test_save_file_is_plain_json(tmp_path):
     lib = make_library(tmp_path)
     lib.add("Circe")

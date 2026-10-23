@@ -16,7 +16,8 @@ UI_DIR = Path(__file__).parent / "ui"
 
 def main() -> None:
     data_file = Path(os.environ.get("BOOK_RANDOMISER_DATA", DATA_FILE))
-    api = Api(Library(data_file))
+    library = Library(data_file)
+    api = Api(library)
     window = webview.create_window(
         "Book Randomiser",
         url=str(UI_DIR / "index.html"),
@@ -28,6 +29,9 @@ def main() -> None:
     )
     api.attach(window)
     webview.start(debug=bool(os.environ.get("BOOK_RANDOMISER_DEBUG")))
+    # The window has closed. Python won't exit until every call from the page
+    # has returned, so tell any cover lookups still waiting to give up.
+    library.close()
 
 
 if __name__ == "__main__":
