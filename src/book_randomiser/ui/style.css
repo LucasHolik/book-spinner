@@ -281,6 +281,26 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-so
 .book:hover .book-actions, .book-actions:focus-within { opacity: 1; }
 .list-empty { text-align: center; padding: 24px; }
 
+.series-group { list-style: none; }
+.series-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.series-head:hover { background: var(--bg); }
+.series-head::-webkit-details-marker { display: none; }
+.series-head::before { content: "▸"; color: var(--ink-soft); transition: transform 0.12s; }
+details[open] > .series-head::before { transform: rotate(90deg); }
+.series-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.series-books { list-style: none; margin: 0 0 4px 14px; padding: 0 0 0 8px; border-left: 2px solid var(--line); }
+.series-number { margin-right: 6px; color: var(--accent); }
+.book.is-waiting .cover, .book.is-waiting .book-title { opacity: 0.55; }
+.book-next { color: var(--good); }
+
 /* ----- covers ------------------------------------------------------------- */
 
 .cover {

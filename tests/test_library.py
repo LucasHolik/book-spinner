@@ -758,3 +758,158 @@ def test_stopping_a_recheck_leaves_the_rest_to_look_up(tmp_path):
     release.set()
     progress = wait_for_covers(lib)
     assert (progress["no_cover"], progress["not_looked_up"]) == (4, 2)
+
+
+# ----- series --------------------------------------------------------------------
+
+
+def shown(books):
+    return [(b["title"], b["series_name"], b["series_number"], b["on_wheel"]) for b in books]
+
+
+def test_only_the_next_book_in_a_series_is_on_the_wheel(tmp_path):
+    lib = make_library(tmp_path)
+    lib.add("Mockingjay (The Hunger Games, #3)", "Suzanne Collins")
+    lib.add("Circe")
+    lib.add("Catching Fire (The Hunger Games, #2)", "Suzanne Collins")
+    assert shown(lib.snapshot()["spinner"]) == [
+        ("Catching Fire", "The Hunger Games", "2", True),
+        ("Mockingjay", "The Hunger Games", "3", False),
+        ("Circe", "", "", True),
+    ]
+    seen = {make_library(tmp_path, rng=random.Random(seed)).pick()["title"] for seed in range(30)}
+    assert seen == {"Catching Fire", "Circe"}
+
+
+def test_keeping_a_series_book_puts_the_next_one_on_the_wheel(tmp_path):
+    lib = make_library(tmp_path)
+    second = lib.add("Catching Fire (The Hunger Games, #2)")
+    lib.add("Mockingjay (The Hunger Games, #3)")
+    lib.keep(second["id"])
+    [mockingjay] = lib.snapshot()["spinner"]
+    assert mockingjay["on_wheel"] is True
+    assert lib.pick()["title"] == "Mockingjay"
+
+
+def test_putting_back_an_earlier_book_takes_the_wheel_spot(tmp_path):
+    lib = make_library(tmp_path)
+    first = lib.keep(lib.add("The Hunger Games (The Hunger Games, #1)")["id"])
+    lib.add("Catching Fire (The Hunger Games, #2)")
+    lib.put_back(first["id"])
+    assert [(b["title"], b["on_wheel"]) for b in lib.snapshot()["spinner"]] == [
+        ("The Hunger Games", True),
+        ("Catching Fire", False),
+    ]
+
+
+def test_spin_again_ignores_books_waiting_in_a_series(tmp_path):
+    lib = make_library(tmp_path)
+    second = lib.add("Catching Fire (The Hunger Games, #2)")
+    lib.add("Mockingjay (The Hunger Games, #3)")
+    with pytest.raises(LibraryError, match="only book on the wheel"):
+        lib.pick(exclude_id=second["id"])
+
+
+def test_history_groups_a_series_where_its_latest_book_is(tmp_path):
+    lib = make_library(tmp_path)
+    for title in (  # each one is the next in its series when it's kept
+        "The Hunger Games (The Hunger Games, #1)",
+        "Circe",
+        "Catching Fire (The Hunger Games, #2)",
+        "Normal People",
+    ):
+        lib.keep(lib.add(title)["id"])
+    assert [b["title"] for b in lib.snapshot()["history"]] == [
+        "Normal People",
+        "The Hunger Games",
+        "Catching Fire",
+        "Circe",
+    ]
+    assert all(b["on_wheel"] is False for b in lib.snapshot()["history"])
+
+
+def test_history_keeps_its_most_recent_first_order_when_saved(tmp_path):
+    lib = make_library(tmp_path)
+    for title in ("Catching Fire (The Hunger Games, #2)", "Circe", "Mockingjay (The Hunger Games, #3)"):
+        lib.keep(lib.add(title)["id"])
+    # Shown grouped, but once the series is broken up the real order shows again.
+    reopened = make_library(tmp_path)
+    reopened.remove(next(b["id"] for b in reopened.snapshot()["history"] if b["title"] == "Mockingjay"))
+    assert [b["title"] for b in reopened.snapshot()["history"]] == ["Circe", "Catching Fire"]
+
+
+def test_series_names_are_matched_loosely_and_shown_the_same(tmp_path):
+    lib = make_library(tmp_path)
+    lib.add("Catching Fire (The Hunger Games, #2)")
+    lib.add("Mockingjay (Hunger Games #3)")
+    assert shown(lib.snapshot()["spinner"]) == [
+        ("Catching Fire", "The Hunger Games", "2", True),
+        ("Mockingjay", "The Hunger Games", "3", False),
+    ]
+
+
+def test_series_numbers_with_novellas_omnibuses_and_several_series(tmp_path):
+    lib = make_library(tmp_path)
+    lib.add("Book Three (Saga, #3)")
+    lib.add("A Novella (Saga, #2.5)")
+    lib.add("The Collection (Saga, #1-2)")
+    lib.add("The Colour of Magic (Discworld, #1; Rincewind #1)")
+    lib.add("The Light Fantastic (Discworld, #2; Rincewind #2)")
+    assert shown(lib.snapshot()["spinner"]) == [
+        ("The Collection", "Saga", "1-2", True),
+        ("A Novella", "Saga", "2.5", False),
+        ("Book Three", "Saga", "3", False),
+        ("The Colour of Magic", "Discworld", "1", True),
+        ("The Light Fantastic", "Discworld", "2", False),
+    ]
+
+
+def test_removing_the_next_book_in_a_series_puts_the_one_after_on_the_wheel(tmp_path):
+    lib = make_library(tmp_path)
+    second = lib.add("Catching Fire (The Hunger Games, #2)")
+    lib.add("Mockingjay (The Hunger Games, #3)")
+    lib.remove(second["id"])
+    assert lib.pick()["title"] == "Mockingjay"
+
+
+def test_imported_series_books_wait_their_turn(tmp_path):
+    lib = make_library(tmp_path)
+    lib.import_goodreads(
+        "Title,Author,Exclusive Shelf\n"
+        '"Mockingjay (The Hunger Games, #3)",Suzanne Collins,to-read\n'
+        '"The Hunger Games (The Hunger Games, #1)",Suzanne Collins,read\n'
+        '"Catching Fire (The Hunger Games, #2)",Suzanne Collins,to-read\n'
+    )
+    state = lib.snapshot()
+    assert shown(state["spinner"]) == [
+        ("Catching Fire", "The Hunger Games", "2", True),
+        ("Mockingjay", "The Hunger Games", "3", False),
+    ]
+    assert shown(state["history"]) == [("The Hunger Games", "The Hunger Games", "1", False)]
+
+
+def test_series_books_without_a_number_are_always_on_the_wheel(tmp_path):
+    # Goodreads always numbers series, but a save file could hold one without.
+    old = {
+        "version": 1,
+        "spinner": [
+            {"title": "Book Two", "id": "two", "series": "Saga, #2"},
+            {"title": "Book Three", "id": "three", "series": "Saga, #3"},
+            {"title": "Side Story", "id": "side", "series": "Saga"},
+        ],
+        "history": [],
+    }
+    (tmp_path / "library.json").write_text(json.dumps(old))
+    assert shown(make_library(tmp_path).snapshot()["spinner"]) == [
+        ("Book Two", "Saga", "2", True),
+        ("Book Three", "Saga", "3", False),
+        ("Side Story", "Saga", "", True),
+    ]
+
+
+def test_snapshot_gives_each_series_a_sort_name(tmp_path):
+    lib = make_library(tmp_path)
+    lib.add("Catching Fire (The Hunger Games, #2)")
+    lib.add("Mockingjay (Hunger Games #3)")
+    lib.add("Circe")
+    assert [b["series_sort"] for b in lib.snapshot()["spinner"]] == ["hunger games", "hunger games", ""]

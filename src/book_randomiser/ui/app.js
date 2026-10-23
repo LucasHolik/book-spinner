@@ -8,6 +8,7 @@ const ui = {
   query: "",
   // Per tab: "date" (when picked; history only) or "title", and "asc" or "desc".
   sort: { spinner: { by: "title", dir: "asc" }, history: { by: "date", dir: "desc" } },
+  collapsed: new Set(), // series groups closed by hand, as "tab:series name"
   current: null, // book shown in the result card
   covers: new Map(), // id -> url ("" = none); mirrors cover_url, patched while fetching
   coverJob: null, // latest cover_progress from Python
@@ -48,18 +49,26 @@ function setState(state) {
   for (const b of [...state.spinner, ...state.history]) {
     if (b.cover_url !== null) ui.covers.set(b.id, b.cover_url);
   }
-  if (!wheel.isSpinning()) wheel.setBooks(state.spinner);
+  if (!wheel.isSpinning()) wheel.setBooks(wheelBooks());
   render();
 }
 
 // ----- rendering ---------------------------------------------------------------
 
+function wheelBooks() {
+  // Books waiting for an earlier one in their series stay off the wheel.
+  return ui.state.spinner.filter((b) => b.on_wheel);
+}
+
 function render() {
   const { spinner, history } = ui.state;
+  const onWheel = wheelBooks().length;
+  const waiting = spinner.length - onWheel;
   $("#count-spinner").textContent = spinner.length;
   $("#count-history").textContent = history.length;
   $("#wheel-count").textContent =
-    spinner.length === 1 ? "1 book on the wheel" : `${spinner.length} books on the wheel`;
+    `${onWheel} ${plural(onWheel, "book")} on the wheel` +
+    (waiting ? ` · ${waiting} more waiting ${waiting === 1 ? "its" : "their"} turn in a series` : "");
   $("#wheel-empty").hidden = spinner.length > 0;
   $("#spin").disabled = spinner.length === 0 || wheel.isSpinning();
   if (!wheel.isSpinning() && $("#result").hidden) {
@@ -74,12 +83,15 @@ function render() {
   });
 
   renderSort();
-  const books = sortBooks(ui.state[ui.tab].filter(matchesQuery));
-  const list = $("#book-list");
-  list.replaceChildren(...books.map(renderRow));
+  const items = [];
+  for (const run of sortRuns(seriesRuns(ui.state[ui.tab]))) {
+    const books = run.filter(matchesQuery);
+    if (books.length) items.push(run.length > 1 ? renderSeries(run, books) : renderRow(books[0]));
+  }
+  $("#book-list").replaceChildren(...items);
 
   const empty = $("#list-empty");
-  empty.hidden = books.length > 0;
+  empty.hidden = items.length > 0;
   if (ui.query) empty.textContent = "No books match your search.";
   else if (ui.tab === "spinner") empty.textContent = "No books on the wheel yet.";
   else empty.textContent = "Books you pick will appear here, so they never come up twice.";
@@ -106,17 +118,26 @@ function defaultDir(by) {
   return by === "date" ? "desc" : "asc";
 }
 
-function sortBooks(books) {
+function sortRuns(runs) {
+  // Each run is one book or a whole series, which sorts as one item and keeps
+  // its reading order inside.
   const { by, dir } = ui.sort[ui.tab];
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   if (by === "title") {
-    const sorted = [...books].sort((a, b) => cmp(a.sort_title, b.sort_title));
+    // A series sorts by its name, as shown on its heading.
+    const key = (run) => (run.length > 1 ? run[0].series_sort : run[0].sort_title);
+    const sorted = [...runs].sort((a, b) => cmp(key(a), key(b)));
     return dir === "asc" ? sorted : sorted.reverse();
   }
-  // By date picked, books with no date (some Goodreads reads) always last.
-  const dated = books.filter((b) => b.picked_on).sort((a, b) => cmp(b.picked_on, a.picked_on));
+  // By date picked: a series sits where its newest book is (its oldest, oldest
+  // first). Books with no date (some Goodreads reads) always last.
+  const date = (run) => {
+    const dates = run.map((b) => b.picked_on).filter(Boolean).sort();
+    return dir === "asc" ? dates[0] : dates[dates.length - 1];
+  };
+  const dated = runs.filter(date).sort((a, b) => cmp(date(b), date(a)));
   if (dir === "asc") dated.reverse();
-  return [...dated, ...books.filter((b) => !b.picked_on)];
+  return [...dated, ...runs.filter((r) => !date(r))];
 }
 
 function renderSort() {
@@ -140,10 +161,43 @@ const HISTORY_LABELS = {
   "reading-on-goodreads": "Reading on Goodreads",
 };
 
-function renderRow(book) {
+function seriesRuns(books) {
+  // Python already puts each series' books next to each other, in order.
+  const runs = [];
+  for (const b of books) {
+    const last = runs[runs.length - 1];
+    if (b.series_name && last && last[0].series_name === b.series_name) last.push(b);
+    else runs.push([b]);
+  }
+  return runs;
+}
+
+function renderSeries(run, books) {
+  const key = `${ui.tab}:${run[0].series_name}`;
+  const details = document.createElement("details");
+  details.open = Boolean(ui.query) || !ui.collapsed.has(key);
+  details.addEventListener("toggle", () => {
+    if (ui.query) return;
+    if (details.open) ui.collapsed.delete(key);
+    else ui.collapsed.add(key);
+  });
+  const summary = el("summary", "series-head", "");
+  summary.append(el("span", "series-name", run[0].series_name), el("span", "pill", run.length));
+  const list = el("ul", "series-books", "");
+  list.append(...books.map((b) => renderRow(b, run)));
+  details.append(summary, list);
+  const li = el("li", "series-group", "");
+  li.append(details);
+  return li;
+}
+
+function renderRow(book, run = null) {
+  // run: the whole series the book is shown in, if it's grouped.
   const li = document.createElement("li");
   li.className = "book";
   li.dataset.id = book.id;
+  const waiting = ui.tab === "spinner" && !book.on_wheel;
+  li.classList.toggle("is-waiting", waiting);
 
   const cover = document.createElement("div");
   cover.className = "cover cover-sm";
@@ -152,9 +206,20 @@ function renderRow(book) {
 
   const text = document.createElement("div");
   text.className = "book-text";
-  text.append(el("p", "book-title", book.title));
-  const meta = [book.author, book.series].filter(Boolean).join(" · ");
+  const title = el("p", "book-title", "");
+  if (run && book.series_number) title.append(el("span", "series-number", `#${book.series_number}`));
+  title.append(book.title);
+  text.append(title);
+  const meta = [book.author, run ? "" : book.series].filter(Boolean).join(" · ");
   if (meta) text.append(el("p", "book-meta", meta));
+  if (waiting) {
+    const next = (run || []).find((b) => b.on_wheel && b.series_number);
+    text.append(
+      el("p", "book-date", next ? `Waiting until you’ve picked #${next.series_number}` : "Waiting its turn in the series"),
+    );
+  } else if (run && ui.tab === "spinner") {
+    text.append(el("p", "book-date book-next", "Next up · on the wheel"));
+  }
   if (ui.tab === "history") {
     const how = HISTORY_LABELS[book.reason] || "Picked";
     const when = book.picked_on ? ` · ${friendlyDate(book.picked_on)}` : "";
@@ -168,7 +233,7 @@ function renderRow(book) {
     const back = el("button", "icon-btn", "↩︎");
     back.title = "Put back on the wheel";
     back.addEventListener("click", async () => {
-      if (await call("put_back", book.id)) toast(`“${book.title}” is back on the wheel.`);
+      if (await call("put_back", book.id)) toast(`“${book.title}” is back` + wheelPlace(book.id));
     });
     actions.append(back);
   }
@@ -185,6 +250,13 @@ function renderRow(book) {
   );
   li.append(actions);
   return li;
+}
+
+function wheelPlace(id) {
+  // The end of a "book added" message: on the wheel, or waiting in its series.
+  const book = ui.state.spinner.find((b) => b.id === id);
+  if (!book || book.on_wheel) return " on the wheel.";
+  return `. It’ll wait its turn behind the earlier books in ${book.series_name}.`;
 }
 
 function confirmButton(label, armedLabel, title, onConfirm) {
@@ -461,7 +533,7 @@ function showResult(book) {
   $("#result-author").textContent = book.author ? `by ${book.author}` : "";
   const cover = $("#result-cover");
   paintCover(cover, book);
-  $("#result-reroll").disabled = ui.state.spinner.length < 2;
+  $("#result-reroll").disabled = wheelBooks().length < 2;
   $("#result").hidden = false;
   $("#result-keep").focus();
   confetti();
@@ -545,7 +617,7 @@ $("#add-form").addEventListener("submit", async (e) => {
     ui.query = "";
     $("#search").value = "";
     render();
-    toast(`Added “${res.book.title}” to the wheel.`);
+    toast(`Added “${res.book.title}”` + wheelPlace(res.book.id));
   }
 });
 

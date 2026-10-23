@@ -2,10 +2,10 @@
 
     lib = Library(path)
     lib.snapshot()              -> {"spinner": [...], "history": [...]}, each book a dict
-                                   with "sort_title" and "search_text" added for the UI
+                                   with UI keys added; each series gathered in order
     lib.add(title, author)      -> book dict (raises DuplicateBook)
     lib.import_goodreads(text)  -> ImportSummary
-    lib.pick(exclude_id)        -> a random book from the spinner (changes nothing)
+    lib.pick(exclude_id)        -> a random book from the wheel (changes nothing)
     lib.keep(book_id)           -> she's reading it: moves it to history
     lib.put_back(book_id)       -> moves a book from history back onto the spinner
     lib.remove(book_id)         -> deletes a book from either list
@@ -19,8 +19,11 @@
     lib.remove_cover(book_id)   -> takes a cover off; only fetch_covers(book_id) brings it back
     lib.close()                 -> the app is quitting: abandon pending cover lookups
 
-Callers never deal with storage, duplicate detection, Goodreads quirks or
-cover lookups — those all live in here. Every method is thread-safe and
+Only the next book of each series is on the wheel: the lowest-numbered one
+on the spinner. The rest wait their turn on the spinner list.
+
+Callers never deal with storage, duplicate detection, Goodreads quirks, series
+order or cover lookups — those all live in here. Every method is thread-safe and
 every change is saved to disk immediately. Cover fetching runs on background
 threads; poll cover_progress() to watch it.
 """
@@ -131,15 +134,28 @@ class Library:
     # ----- reading -----------------------------------------------------------
 
     def snapshot(self) -> dict:
-        """Both shelves as plain dicts, in stored order (history most recent first).
+        """Both shelves as plain dicts, in stored order (history most recent first),
+        except that each series' books sit together, in series order, where
+        the first of them is.
 
-        Each book also carries two keys for the UI, so it never has to know the
-        matching rules: "sort_title" (compare these to sort A–Z, ignoring case,
-        accents, punctuation and a leading "The"/"A"/"An") and "search_text"
-        (title, author and series folded the same way, articles kept).
+        Each book also carries keys for the UI, so it never has to know the
+        matching or series rules:
+        - "sort_title": compare these to sort A–Z, ignoring case, accents,
+          punctuation and a leading "The"/"A"/"An".
+        - "search_text": title, author and series folded the same way, articles kept.
+        - "series_name", "series_number": "" if not in a series. The name is
+          the same for every book in a series.
+        - "series_sort": the series name folded like sort_title ("" if none).
+        - "on_wheel": False for spinner books waiting for an earlier book in
+          their series, and for every history book.
         """
         with self._lock:
-            return {shelf: [_for_ui(b) for b in books] for shelf, books in self._shelves().items()}
+            on_wheel = {b.id for b in self._wheel()}
+            names = _series_names(self._spinner + self._history)
+            return {
+                shelf: [_for_ui(b, b.id in on_wheel, names) for b in _in_series_order(books)]
+                for shelf, books in self._shelves().items()
+            }
 
     # ----- changing ----------------------------------------------------------
 
@@ -209,11 +225,11 @@ class Library:
         return ImportSummary(**counts)
 
     def pick(self, exclude_id: str | None = None) -> dict:
-        """Choose a book at random. Nothing moves until keep() is called."""
+        """Choose a book at random from the wheel. Nothing moves until keep() is called."""
         with self._lock:
             if not self._spinner:
                 raise LibraryError("There are no books on the wheel yet.")
-            choices = [b for b in self._spinner if b.id != exclude_id]
+            choices = [b for b in self._wheel() if b.id != exclude_id]
             if not choices:
                 raise LibraryError("That’s the only book on the wheel!")
             return asdict(self._rng.choice(choices))
@@ -408,6 +424,19 @@ class Library:
         book.reason = reason
         self._history.insert(0, book)
 
+    def _wheel(self) -> list[Book]:
+        """Spinner books that can come up: all but those waiting for an earlier one in their series."""
+        first: dict[str, Book] = {}
+        for book in self._spinner:
+            key, order = _series_key(book), _series_order(book)
+            if key and order is not None and (key not in first or order < _series_order(first[key])):
+                first[key] = book
+        return [
+            b
+            for b in self._spinner
+            if _series_order(b) is None or first.get(_series_key(b)) is b
+        ]
+
     def _shelves(self) -> dict[str, list[Book]]:
         return {"spinner": self._spinner, "history": self._history}
 
@@ -484,11 +513,16 @@ def _fold(text: str) -> str:
     return " ".join(re.sub(r"[\W_]+", " ", text).split())
 
 
-def _for_ui(book: Book) -> dict:
+def _for_ui(book: Book, on_wheel: bool, names: dict[str, str]) -> dict:
+    name = names.get(_series_key(book), "")
     return {
         **asdict(book),
         "sort_title": _norm(book.title),
         "search_text": _fold(f"{book.title} {book.author} {book.series}"),
+        "series_name": name,
+        "series_number": goodreads.series_position(book.series)[1] if book.series else "",
+        "series_sort": _norm(name),
+        "on_wheel": on_wheel,
     }
 
 
@@ -496,6 +530,49 @@ def _fill_gaps(target: Book, source: Book) -> None:
     for attr in ("author", "series", "isbn", "isbn13", "goodreads_id"):
         if not getattr(target, attr) and getattr(source, attr):
             setattr(target, attr, getattr(source, attr))
+
+
+# ----- series --------------------------------------------------------------------
+
+
+def _series_key(book: Book) -> str:
+    # "The Hunger Games" and "Hunger Games" are the same series.
+    return _norm(goodreads.series_position(book.series)[0]) if book.series else ""
+
+
+def _series_order(book: Book) -> float | None:
+    return goodreads.series_position(book.series)[2] if book.series else None
+
+
+def _in_series_order(shelf: list[Book]) -> list[Book]:
+    """The shelf with each series gathered at its first book's place, in series order."""
+    groups: dict[str, list[Book]] = {}
+    runs: list[list[Book]] = []
+    for book in shelf:
+        key = _series_key(book)
+        if not key:
+            runs.append([book])
+        elif key in groups:
+            groups[key].append(book)
+        else:
+            groups[key] = [book]
+            runs.append(groups[key])
+    return [b for run in runs for b in sorted(run, key=_by_number)]
+
+
+def _by_number(book: Book) -> tuple[bool, float]:
+    # Unnumbered books go after the numbered ones; sorted() keeps ties in shelf order.
+    order = _series_order(book)
+    return order is None, order or 0.0
+
+
+def _series_names(books: list[Book]) -> dict[str, str]:
+    """Series key -> the name to show, so every book in a series shows the same one."""
+    names: dict[str, str] = {}
+    for book in books:
+        if key := _series_key(book):
+            names.setdefault(key, goodreads.series_position(book.series)[0])
+    return names
 
 
 def _cover_info(book: Book) -> dict:

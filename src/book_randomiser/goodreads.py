@@ -18,6 +18,8 @@ CURRENTLY_READING = "currently-reading"
 
 # "The Hunger Games (The Hunger Games, #1)" -> title + series
 _SERIES_RE = re.compile(r"^(?P<title>.*?)\s*\((?P<series>[^()]*#\s*[\d.\-–]+[^()]*)\)\s*$")
+# "The Hunger Games, #1" / "Discworld #2.5" / "Dune #1-3" -> name + number
+_NUMBER_RE = re.compile(r"^(?P<name>.*?)[\s,]*#\s*(?P<number>\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?)")
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,21 @@ def split_series(raw_title: str) -> tuple[str, str]:
     if not match or not match.group("title"):
         return raw_title.strip(), ""
     return match.group("title").strip(), match.group("series").strip()
+
+
+def series_position(series: str) -> tuple[str, str, float | None]:
+    """Split a series into (name, number, order): "The Hunger Games, #1" -> ("The Hunger Games", "1", 1.0).
+
+    A book in several series ("Discworld, #1; Rincewind #1") counts as part of
+    the first. Novellas sort between books ("#2.5"), omnibuses by their first
+    book ("#1-3"). order is None if there's no number to go by.
+    """
+    first = series.split(";")[0].strip()
+    match = _NUMBER_RE.match(first)
+    if not match:
+        return first, "", None
+    number = match.group("number")
+    return match.group("name").strip(), number, float(re.match(r"\d+(?:\.\d+)?", number).group())
 
 
 def _clean_date(value: str) -> str:
