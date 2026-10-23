@@ -603,6 +603,18 @@ function confetti() {
 
 // ----- adding ------------------------------------------------------------------
 
+function openAdd() {
+  $("#add").hidden = false;
+  $("#add-title").focus();
+}
+
+$("#open-add").addEventListener("click", openAdd);
+$("#empty-add").addEventListener("click", openAdd);
+document.querySelectorAll("[data-close-add]").forEach((b) =>
+  b.addEventListener("click", () => ($("#add").hidden = true)),
+);
+
+// The dialog stays open after adding, so several books can go in one after another.
 $("#add-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const title = $("#add-title").value.trim();
@@ -685,7 +697,8 @@ document.querySelectorAll("[data-close]").forEach((b) =>
 );
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  if (!$("#import").hidden) $("#import").hidden = true;
+  if (!$("#add").hidden) $("#add").hidden = true;
+  else if (!$("#import").hidden) $("#import").hidden = true;
   else if (!$("#covers").hidden) $("#covers").hidden = true;
   else if (!$("#result").hidden && !wheel.isSpinning()) closeResult();
 });

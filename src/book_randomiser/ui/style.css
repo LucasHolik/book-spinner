@@ -175,6 +175,7 @@ input { user-select: text; -webkit-user-select: text; }
 }
 .wheel-empty-title { font: 700 22px/1.2 "New York", Georgia, serif; margin: 0 0 6px; }
 .wheel-empty p { margin: 0 0 14px; }
+.wheel-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
 .ticker {
   margin: 18px 0 14px;
@@ -198,11 +199,6 @@ input { user-select: text; -webkit-user-select: text; }
   border-left: 1px solid var(--line);
   padding: 20px 20px 0;
 }
-.panel h2 { margin: 0 0 10px; font-size: 15px; }
-
-.add-form { padding-bottom: 18px; border-bottom: 1px solid var(--line); }
-.add-row { display: flex; gap: 8px; margin-top: 8px; }
-.add-row input { flex: 1; }
 
 input[type="text"], input[type="search"] {
   width: 100%;
@@ -216,7 +212,7 @@ input[type="text"], input[type="search"] {
 }
 input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 
-.tabs { display: flex; gap: 4px; margin: 16px 0 10px; }
+.tabs { display: flex; gap: 4px; margin: 0 0 10px; }
 .tab {
   flex: 1;
   border: 0;
@@ -381,6 +377,10 @@ details[open] > .series-head::before { transform: rotate(90deg); }
   pointer-events: none;
   z-index: 11;
 }
+
+.add-card { width: min(440px, calc(100% - 40px)); }
+.add-form { display: flex; flex-direction: column; gap: 10px; }
+.add-form .btn-wide { margin-top: 6px; }
 
 .steps { padding-left: 22px; margin: 0 0 14px; }
 .steps li { margin-bottom: 8px; }

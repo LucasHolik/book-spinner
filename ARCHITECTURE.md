@@ -190,6 +190,9 @@ Chooses the data file (`BOOK_RANDOMISER_DATA` overrides the default), builds
 - **Spin**: `pick(exclude_id)` → `wheel.spinTo(id)` → result card. "Yay" calls
   `keep`; "spin again" calls `pick` excluding the current book; "Not now" just
   closes the card.
+- **Add**: the top-bar **Add a book** button (or the empty wheel's) opens the
+  add dialog → `add(title, author)`. The dialog stays open, cleared, for the
+  next book.
 - **Import**: native file dialog (`choose_goodreads_file`) or drag-and-drop
   (`import_goodreads_text`) → `Library.import_goodreads` → summary dialog.
 - **Covers**: the top-bar **Book covers** button opens the covers dialog and
