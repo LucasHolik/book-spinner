@@ -267,7 +267,9 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-so
   padding: 8px;
   border-radius: 10px;
 }
+.book { cursor: pointer; }
 .book:hover { background: var(--bg); }
+.book:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .book-text { flex: 1; min-width: 0; }
 .book-text p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .book-title { font-weight: 600; }
@@ -414,6 +416,30 @@ details[open] > .series-head::before { transform: rotate(90deg); }
 .covers-columns .job-list:empty { display: none; }
 .covers-columns .muted { margin: 4px 0 0; }
 .covers-note { margin: 16px 0 0; }
+.info-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+.info-kind {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  padding: 5px 6px 5px 12px;
+  border-radius: 999px;
+  font: 600 13px/1.2 inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+.info-kind:hover:not(:disabled) { background: var(--bg); }
+.info-kind:disabled { opacity: 0.5; cursor: default; }
+.info-kind.is-active { background: var(--accent-soft); border-color: var(--accent-soft); }
+.info-kind.is-active .pill { background: var(--accent); color: var(--accent-ink); }
+.info-books { margin-top: 8px; max-height: 240px; overflow-y: auto; }
+.info-books .job { cursor: pointer; }
+.info-books .job:hover { background: var(--accent-soft); }
+.badges { flex: none; display: flex; gap: 4px; }
+
+.book-card { width: min(620px, calc(100% - 40px)); }
+.book-card .result-text { padding-right: 24px; }
+.book-card .blurb { max-height: min(18em, calc(100vh - 380px)); }
+.no-blurb { margin: 20px 0 0; font-size: 14px; font-style: italic; }
 
 .job-list { list-style: none; margin: 0; padding: 0; }
 .job {

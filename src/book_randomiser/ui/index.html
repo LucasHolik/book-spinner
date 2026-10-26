@@ -18,7 +18,7 @@
       </button>
       <button id="open-covers" class="btn btn-secondary">
         <span id="covers-spinner" class="spinner" aria-hidden="true" hidden></span>
-        <span id="open-covers-label">Book covers</span>
+        <span id="open-covers-label">Book information</span>
       </button>
       <button id="open-import" class="btn btn-secondary">
         <span aria-hidden="true">⇪</span> Import from Goodreads
@@ -130,20 +130,31 @@
     </div>
   </div>
 
-  <!-- Covers ------------------------------------------------------------->
+  <!-- Book information (covers and blurbs) ------------------------------->
   <div id="covers" class="overlay" hidden>
     <div class="dialog covers-card" role="dialog" aria-modal="true" aria-labelledby="covers-title">
       <button class="close" data-close-covers aria-label="Close">×</button>
-      <h2 id="covers-title">Book covers</h2>
+      <h2 id="covers-title">Book information</h2>
       <p id="covers-status" class="covers-status"></p>
       <div class="progress" aria-hidden="true"><div id="covers-bar" class="progress-bar"></div></div>
       <div class="covers-buttons">
-        <button id="covers-start" class="btn btn-primary">Fetch book covers</button>
-        <button id="covers-recheck" class="btn btn-secondary" title="In case Open Library has added one since">
-          Check again for books with no cover
+        <button id="covers-start" class="btn btn-primary">Fetch book information</button>
+        <button id="covers-recheck" class="btn btn-secondary" title="In case Open Library has added them since">
+          Check again for books missing a cover or blurb
         </button>
         <button id="covers-stop" class="btn btn-secondary">Stop fetching</button>
       </div>
+      <section class="covers-section">
+        <h3>Your books</h3>
+        <div class="info-kinds" role="group" aria-label="Show books with">
+          <button class="info-kind" data-kind="both">Cover and blurb <span class="pill">0</span></button>
+          <button class="info-kind" data-kind="cover">Cover only <span class="pill">0</span></button>
+          <button class="info-kind" data-kind="blurb">Blurb only <span class="pill">0</span></button>
+          <button class="info-kind" data-kind="neither">Neither <span class="pill">0</span></button>
+          <button class="info-kind" data-kind="unchecked">Not checked yet <span class="pill">0</span></button>
+        </div>
+        <ul id="info-books" class="job-list info-books" hidden></ul>
+      </section>
       <section id="covers-working-section" class="covers-section">
         <h3>Fetching now</h3>
         <ul id="covers-working" class="job-list"></ul>
@@ -165,10 +176,28 @@
         <ul id="covers-removed" class="job-list removed-list"></ul>
       </section>
       <p class="muted small covers-note">
-        Covers and blurbs come from Open Library. Closing this window doesn’t stop fetching. To take a cover
-        off a book, hover over it in the list and click 🖼. It’ll wait here, and won’t be fetched
+        Covers and blurbs come from Open Library, and each is kept even if the other can’t be found.
+        Closing this window doesn’t stop fetching. Click a book to see its cover and blurb. To take a
+        cover off a book, hover over it in the list and click 🖼. It’ll wait here, and won’t be fetched
         again unless you click <b>Fetch again</b>.
       </p>
+    </div>
+  </div>
+
+  <!-- One book's cover and blurb ------------------------------------------>
+  <div id="book" class="overlay" hidden>
+    <div class="dialog book-card" role="dialog" aria-modal="true" aria-labelledby="book-title">
+      <button class="close" data-close-book aria-label="Close">×</button>
+      <div class="result-body">
+        <div id="book-cover" class="cover cover-lg"></div>
+        <div class="result-text">
+          <h2 id="book-title"></h2>
+          <p id="book-series" class="series"></p>
+          <p id="book-author" class="author"></p>
+        </div>
+      </div>
+      <p id="book-blurb" class="blurb"></p>
+      <p id="book-no-blurb" class="no-blurb muted"></p>
     </div>
   </div>
 

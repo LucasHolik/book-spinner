@@ -14,12 +14,19 @@ wheel, spin it, and read whatever it lands on.
 - Not feeling it? **Spin again** picks a different book, and **Not now** just
   closes the card. Either way the book stays on the wheel. To undo a pick, use
   ↩︎ in the *Already picked* list.
-- **Book covers** opens a window where **Fetch book covers** looks up covers on
-  [Open Library](https://openlibrary.org) for every book that doesn't have one
-  yet. It shows what's being fetched, what's queued and how each one went, and
-  **Stop fetching** drops the rest of the queue. **Check again for the N with
-  no cover** asks Open Library again about books it had nothing for, in case a
-  cover has been added since. To take a wrong cover off a
+- **Click any book** in either list to see its cover and blurb.
+- **Book information** opens a window where **Fetch book information** looks up
+  covers and blurbs on [Open Library](https://openlibrary.org) for every book
+  that hasn't been checked yet. A book keeps whichever it gets, so a missing
+  cover never costs it its blurb (or the other way round). **Your books** shows
+  how many have a cover and blurb, only a cover, only a blurb, or neither, and
+  lists them. To stay within Open Library's limits it asks about one thing a
+  second (a few per book), so a big library takes a while; if Open Library is
+  busy it tries again before giving up, and books it couldn't reach are picked
+  up by the next fetch. The window shows what's being fetched, what's queued
+  and how each one went, and **Stop fetching** drops the rest of the queue. **Check again
+  for the N missing a cover or blurb** asks Open Library again about books it
+  had nothing for, in case it has been added since. To take a wrong cover off a
   book, hover over it in the list and click 🖼 twice: it moves to **Manually
   removed covers** in that window, and stays off until you click **Fetch again**.
 
