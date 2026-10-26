@@ -20,8 +20,11 @@ wheel, spin it, and read whatever it lands on.
   that hasn't been checked yet. A book keeps whichever it gets, so a missing
   cover never costs it its blurb (or the other way round). **Your books** shows
   how many have a cover and blurb, only a cover, only a blurb, or neither, and
-  lists them. The window shows what's being fetched, what's queued and how each
-  one went, and **Stop fetching** drops the rest of the queue. **Check again
+  lists them. To stay within Open Library's limits it asks about one thing a
+  second (a few per book), so a big library takes a while; if Open Library is
+  busy it tries again before giving up, and books it couldn't reach are picked
+  up by the next fetch. The window shows what's being fetched, what's queued
+  and how each one went, and **Stop fetching** drops the rest of the queue. **Check again
   for the N missing a cover or blurb** asks Open Library again about books it
   had nothing for, in case it has been added since. To take a wrong cover off a
   book, hover over it in the list and click 🖼 twice: it moves to **Manually

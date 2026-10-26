@@ -76,7 +76,7 @@ FOUND = "found"
 NONE_FOUND = "none"  # looked up, Open Library has none
 NOT_LOOKED_UP = "not_looked_up"
 REMOVED = "removed"  # covers only: she took it off
-COVER_WORKERS = 4  # matches covers.py's own limit on concurrent requests
+COVER_WORKERS = 3  # matches covers.py's own limit on concurrent requests
 
 
 class LibraryError(Exception):

@@ -1,6 +1,7 @@
 import http.client
 import io
 import json
+import socket
 import threading
 import time
 import urllib.error
@@ -16,6 +17,14 @@ def app_open():
     covers._closing.clear()
     yield
     covers._closing.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_pauses(monkeypatch):
+    """No pacing or back-off pauses unless a test asks for them, so the suite stays fast."""
+    monkeypatch.setattr(covers, "_open_library_pacer", covers._Pacer(0))
+    monkeypatch.setattr(covers, "_isbn_cover_pacer", covers._Pacer(0))
+    monkeypatch.setattr(covers, "_RETRY_WAITS", (0, 0))
 
 
 def test_lookup_result_is_passed_back(monkeypatch):
@@ -43,7 +52,7 @@ def test_cancel_stops_lookups_stuck_on_a_slow_server(monkeypatch):
         except covers.CoverLookupFailed as exc:
             outcomes.append(str(exc))
 
-    waiting = [threading.Thread(target=lookup) for _ in range(6)]  # more than the 4 slots
+    waiting = [threading.Thread(target=lookup) for _ in range(6)]  # more than the 3 slots
     for t in waiting:
         t.start()
     time.sleep(0.2)
@@ -216,18 +225,18 @@ def test_lookups_waiting_their_turn_never_go_online_after_closing(monkeypatch):
         with pytest.raises(covers.CoverLookupFailed):
             covers.find_book("Circe")
 
-    waiting = [threading.Thread(target=lookup) for _ in range(6)]  # more than the 4 slots
+    waiting = [threading.Thread(target=lookup) for _ in range(6)]  # more than the 3 slots
     for t in waiting:
         t.start()
     deadline = time.monotonic() + 2
-    while len(asked) < 4 and time.monotonic() < deadline:
+    while len(asked) < 3 and time.monotonic() < deadline:
         time.sleep(0.01)
     covers.cancel_pending()
     for t in waiting:
         t.join(timeout=2)
-    server_reply.set()  # the 4 in flight finish and free their slots for the 2 waiting
+    server_reply.set()  # the 3 in flight finish and free their slots for the 3 waiting
     time.sleep(0.3)
-    assert len(asked) == 4
+    assert len(asked) == 3
 
 
 @pytest.mark.parametrize(
@@ -385,3 +394,236 @@ def test_bold_markers_in_different_paragraphs_are_left_alone(monkeypatch):
     description = "Rated **five\n\nstars** by readers."
     fake_open_library(monkeypatch, works={"/works/OL1W": {"description": description}})
     assert covers.find_book("Circe").blurb == "Rated **five\n\nstars** by readers."
+
+
+# ----- pacing and trying again ---------------------------------------------------------
+
+
+def timed(monkeypatch):
+    """Note when each request (to the urlopen already faked) starts: [(url, time), …]."""
+    started = []
+    answer = covers.urllib.request.urlopen
+
+    def urlopen(request, timeout=None):
+        started.append((request.full_url, time.monotonic()))
+        return answer(request, timeout)
+
+    monkeypatch.setattr(covers.urllib.request, "urlopen", urlopen)
+    return started
+
+
+def failing_first(monkeypatch, *errors):
+    """Raise these errors for the first requests, then answer as the urlopen already faked."""
+    errors = list(errors)
+    answer = covers.urllib.request.urlopen
+
+    def urlopen(request, timeout=None):
+        if errors:
+            raise errors.pop(0)
+        return answer(request, timeout)
+
+    monkeypatch.setattr(covers.urllib.request, "urlopen", urlopen)
+
+
+def http_error(code, headers=None):
+    return urllib.error.HTTPError("https://openlibrary.org/search.json", code, "Trouble", headers or {}, None)
+
+
+def in_threads(lookup, count):
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(lookup())) for _ in range(count)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+    return results
+
+
+def test_open_library_requests_are_spaced_out_across_lookups_running_together(monkeypatch):
+    monkeypatch.setattr(covers, "_open_library_pacer", covers._Pacer(0.05))
+    fake_open_library(monkeypatch, works={"/works/OL1W": {"description": "Blurb."}})
+    started = timed(monkeypatch)
+    results = in_threads(lambda: covers.find_book("Circe"), 3)
+    assert results == [covers.Found("https://covers.openlibrary.org/b/id/42-M.jpg", "Blurb.")] * 3
+    times = sorted(t for _, t in started)
+    assert len(times) == 6  # a search and a work page each
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert min(gaps) > 0.03  # 0.05 apart, give or take the thread waking a little late
+    assert times[-1] - times[0] > 0.2
+
+
+def test_isbn_cover_checks_are_paced_separately_from_other_requests(monkeypatch):
+    monkeypatch.setattr(covers, "_open_library_pacer", covers._Pacer(0.2))
+    monkeypatch.setattr(covers, "_isbn_cover_pacer", covers._Pacer(0.2))
+    fake_open_library(monkeypatch)  # neither ISBN has a cover
+    started = timed(monkeypatch)
+    covers.find_cover_url("Circe", isbn="0316556343", isbn13="9780316556347")
+    [(isbn13, t1), (isbn10, t2), (search, t3)] = started
+    assert "/b/isbn/9780316556347" in isbn13 and "/b/isbn/0316556343" in isbn10 and "search.json" in search
+    assert t2 - t1 > 0.15  # the second ISBN check waits its turn
+    assert t3 - t2 < 0.1  # but the search doesn't wait behind it
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionResetError("reset by peer"),
+        TimeoutError("_ssl.c: The handshake operation timed out"),
+        http.client.RemoteDisconnected("closed"),
+        http_error(429),
+        http_error(500),
+        http_error(502),
+        http_error(503),
+        http_error(504),
+    ],
+)
+def test_passing_trouble_is_tried_again(monkeypatch, error):
+    asked = fake_open_library(monkeypatch, works={"/works/OL1W": {"description": "Blurb."}})
+    failing_first(monkeypatch, error)
+    assert covers.find_book("Circe") == covers.Found("https://covers.openlibrary.org/b/id/42-M.jpg", "Blurb.")
+    assert [url.split("?")[0] for url in asked] == [
+        "https://openlibrary.org/search.json",
+        "https://openlibrary.org/works/OL1W.json",
+    ]
+
+
+@pytest.mark.parametrize(
+    "errors, pauses",
+    [
+        ([ConnectionResetError(), ConnectionResetError()], [3, 8]),  # longer each time
+        ([http_error(429, {"Retry-After": "7"})], [7]),
+        ([http_error(503, {"Retry-After": "1.5"})], [1.5]),
+        ([http_error(429, {"Retry-After": "3600"})], [30]),  # but not for ever
+        ([http_error(503, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"})], [3]),
+    ],
+)
+def test_pauses_grow_and_follow_retry_after(monkeypatch, errors, pauses):
+    monkeypatch.setattr(covers, "_RETRY_WAITS", (3, 8))
+    asked_pauses = []
+    monkeypatch.setattr(covers, "_pause", asked_pauses.append)
+    fake_open_library(monkeypatch)
+    failing_first(monkeypatch, *errors)
+    assert covers.find_book("Circe").cover_url == "https://covers.openlibrary.org/b/id/42-M.jpg"
+    assert [p for p in asked_pauses if p] == pauses
+
+
+@pytest.mark.parametrize("error", [ConnectionResetError("reset by peer"), http_error(503)])
+def test_lasting_trouble_fails_after_three_tries(monkeypatch, error):
+    asked = []
+
+    def urlopen(request, timeout=None):
+        asked.append(request.full_url)
+        raise error
+
+    monkeypatch.setattr(covers.urllib.request, "urlopen", urlopen)
+    with pytest.raises(covers.CoverLookupFailed):
+        covers.find_book("Circe")
+    assert len(asked) == 3 and len(set(asked)) == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        http_error(403),
+        urllib.error.URLError(socket.gaierror(8, "nodename nor servname provided")),  # offline
+    ],
+)
+def test_trouble_that_wont_pass_soon_is_not_tried_again(monkeypatch, error):
+    asked = []
+
+    def urlopen(request, timeout=None):
+        asked.append(request.full_url)
+        raise error
+
+    monkeypatch.setattr(covers.urllib.request, "urlopen", urlopen)
+    with pytest.raises(covers.CoverLookupFailed):
+        covers.find_book("Circe")
+    assert len(asked) == 1
+
+
+def test_missing_pages_are_not_asked_for_again(monkeypatch):
+    asked = fake_open_library(monkeypatch, works={})  # the work page and ISBN cover answer 404
+    assert covers.find_book("Circe", isbn13="9780316556347") == covers.Found(
+        cover_url="https://covers.openlibrary.org/b/id/42-M.jpg"
+    )
+    assert len(asked) == len(set(asked))
+
+
+def test_busy_isbn_covers_are_not_tried_again_but_fall_back_to_the_search(monkeypatch):
+    asked = fake_open_library(monkeypatch)
+    failing_first(monkeypatch, urllib.error.HTTPError("https://covers.openlibrary.org/b/isbn/", 503, "Busy", {}, None))
+    assert covers.find_cover_url("Circe", isbn13="9780316556347") == "https://covers.openlibrary.org/b/id/42-M.jpg"
+    assert [url.split("?")[0] for url in asked] == ["https://openlibrary.org/search.json"]
+
+
+def lookup_thread(monkeypatch):
+    """Note the background thread that makes the requests (to the urlopen already faked)."""
+    threads = []
+    answer = covers.urllib.request.urlopen
+
+    def urlopen(request, timeout=None):
+        threads.append(threading.current_thread())
+        return answer(request, timeout)
+
+    monkeypatch.setattr(covers.urllib.request, "urlopen", urlopen)
+    return threads
+
+
+def assert_closing_ends_the_lookup(threads):
+    caller = threading.Thread(target=lambda: pytest.raises(covers.CoverLookupFailed, covers.find_book, "Circe"))
+    caller.start()
+    deadline = time.monotonic() + 2
+    while not threads and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.1)  # now waiting for its next go
+    covers.cancel_pending()
+    caller.join(timeout=1)
+    threads[0].join(timeout=1)
+    assert not caller.is_alive() and not threads[0].is_alive()
+    assert len(threads) == 1  # never went online again
+
+
+def test_a_lookup_waiting_for_its_turn_gives_up_when_the_app_closes(monkeypatch):
+    monkeypatch.setattr(covers, "_open_library_pacer", covers._Pacer(30))
+    fake_open_library(monkeypatch, works={"/works/OL1W": {"description": "Blurb."}})
+    assert_closing_ends_the_lookup(lookup_thread(monkeypatch))
+
+
+def test_a_lookup_pausing_before_trying_again_gives_up_when_the_app_closes(monkeypatch):
+    monkeypatch.setattr(covers, "_RETRY_WAITS", (30, 30))
+
+    def urlopen(request, timeout=None):
+        raise ConnectionResetError("reset by peer")
+
+    monkeypatch.setattr(covers.urllib.request, "urlopen", urlopen)
+    assert_closing_ends_the_lookup(lookup_thread(monkeypatch))
+
+
+def test_only_three_lookups_run_at_once(monkeypatch):
+    server_reply = threading.Event()
+    lock = threading.Lock()
+    in_flight = [0]
+    most = [0]
+
+    def slow_search(request, timeout=None):
+        with lock:
+            in_flight[0] += 1
+            most[0] = max(most[0], in_flight[0])
+        server_reply.wait(5)
+        with lock:
+            in_flight[0] -= 1
+        return FakeResponse(json.dumps({"docs": []}).encode())
+
+    monkeypatch.setattr(covers.urllib.request, "urlopen", slow_search)
+    lookups = [threading.Thread(target=covers.find_book, args=("Circe",)) for _ in range(5)]
+    for t in lookups:
+        t.start()
+    deadline = time.monotonic() + 2
+    while in_flight[0] < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.2)  # give any others a chance to start too
+    assert in_flight[0] == 3
+    server_reply.set()
+    for t in lookups:
+        t.join(timeout=2)
+    assert most[0] == 3

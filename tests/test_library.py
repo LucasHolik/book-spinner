@@ -448,11 +448,11 @@ def test_fetch_covers_does_wheel_books_first(tmp_path):
     release = threading.Event()
     lib = make_library(tmp_path, cover_finder=held_finder(release))
     lib.keep(lib.add("Picked")["id"])
-    for title in ("One", "Two", "Three", "Four"):
+    for title in ("One", "Two", "Three"):
         lib.add(title)
     lib.fetch_covers()
-    progress = wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
-    assert sorted(b["title"] for b in progress["working"]) == ["Four", "One", "Three", "Two"]
+    progress = wait_for_covers(lib, until=lambda p: len(p["working"]) == 3)
+    assert sorted(b["title"] for b in progress["working"]) == ["One", "Three", "Two"]
     assert [b["title"] for b in progress["queued"]] == ["Picked"]
     release.set()
     wait_for_covers(lib)
@@ -470,8 +470,8 @@ def test_cover_progress_shows_queue_and_books_being_looked_up(tmp_path):
     for n in range(6):
         lib.add(f"Book {n}")
     lib.fetch_covers()
-    progress = wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
-    assert len(progress["queued"]) == 2
+    progress = wait_for_covers(lib, until=lambda p: len(p["working"]) == 3)
+    assert len(progress["queued"]) == 3
     assert {"id", "title", "author", "cover_url"} <= set(progress["queued"][0])
     release.set()
     assert len(wait_for_covers(lib)["finished"]) == 6
@@ -483,15 +483,15 @@ def test_stop_drops_the_queue_and_lets_current_lookups_finish(tmp_path):
     for n in range(10):
         lib.add(f"Book {n}")
     lib.fetch_covers()
-    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 3)
     stopped = lib.stop_fetching_covers()
     assert stopped["running"] and stopped["stopping"] and stopped["queued"] == []
     release.set()
     progress = wait_for_covers(lib)
     assert not progress["stopping"]
-    assert len(progress["finished"]) == 4
+    assert len(progress["finished"]) == 3
     looked_up = [b for b in lib.snapshot()["spinner"] if b["cover_url"] is not None]
-    assert len(looked_up) == 4
+    assert len(looked_up) == 3
 
 
 def test_fetching_again_while_running_adds_new_books_once(tmp_path):
@@ -507,10 +507,10 @@ def test_fetching_again_while_running_adds_new_books_once(tmp_path):
     for n in range(5):
         lib.add(f"Book {n}")
     lib.fetch_covers()
-    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 3)
     lib.add("Late arrival")
     progress = lib.fetch_covers()
-    assert [b["title"] for b in progress["queued"]] == ["Book 4", "Late arrival"]
+    assert [b["title"] for b in progress["queued"]] == ["Book 3", "Book 4", "Late arrival"]
     release.set()
     wait_for_covers(lib)
     assert sorted(calls) == sorted([f"Book {n}" for n in range(5)] + ["Late arrival"])
@@ -523,9 +523,9 @@ def test_books_removed_while_queued_are_skipped(tmp_path):
     lib = make_library(tmp_path, cover_finder=lambda **q: calls.append(q["title"]) or held(**q))
     ids = [lib.add(f"Book {n}")["id"] for n in range(6)]
     lib.fetch_covers()
-    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 3)
     lib.remove(ids[5])
-    assert [b["title"] for b in lib.cover_progress()["queued"]] == ["Book 4"]
+    assert [b["title"] for b in lib.cover_progress()["queued"]] == ["Book 3", "Book 4"]
     release.set()
     wait_for_covers(lib)
     assert "Book 5" not in calls
@@ -597,9 +597,9 @@ def test_close_abandons_the_cover_queue(tmp_path, monkeypatch):
     for n in range(6):
         lib.add(f"Book {n}")
     lib.fetch_covers()
-    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 3)
     lib.close()
-    assert len(wait_for_covers(lib)["finished"]) == 4
+    assert len(wait_for_covers(lib)["finished"]) == 3
 
 
 def test_cover_progress_counts_books_a_new_fetch_would_pick_up(tmp_path):
@@ -609,10 +609,10 @@ def test_cover_progress_counts_books_a_new_fetch_would_pick_up(tmp_path):
         lib.add(f"Book {n}")
     assert lib.cover_progress()["not_looked_up"] == 10
     lib.fetch_covers()
-    assert wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)["not_looked_up"] == 0
+    assert wait_for_covers(lib, until=lambda p: len(p["working"]) == 3)["not_looked_up"] == 0
     lib.stop_fetching_covers()
     release.set()
-    assert wait_for_covers(lib)["not_looked_up"] == 6
+    assert wait_for_covers(lib)["not_looked_up"] == 7
 
 
 def test_removed_covers_are_listed_and_remembered(tmp_path):
@@ -669,9 +669,9 @@ def test_fetching_one_book_while_running_puts_it_first(tmp_path):
     removed = lib.add("Removed one")
     lib.remove_cover(removed["id"])
     lib.fetch_covers()
-    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 3)
     progress = lib.fetch_covers(removed["id"])
-    assert [b["title"] for b in progress["queued"]] == ["Removed one", "Book 4", "Book 5"]
+    assert [b["title"] for b in progress["queued"]] == ["Removed one", "Book 3", "Book 4", "Book 5"]
     release.set()
     wait_for_covers(lib)
 
@@ -753,11 +753,11 @@ def test_stopping_a_recheck_leaves_the_rest_to_look_up(tmp_path):
     wait_for_covers(lib)
     release.clear()
     lib.fetch_covers(recheck_missing=True)
-    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 3)
     lib.stop_fetching_covers()
     release.set()
     progress = wait_for_covers(lib)
-    assert (progress["no_cover"], progress["not_looked_up"]) == (4, 2)
+    assert (progress["no_cover"], progress["not_looked_up"]) == (3, 3)
 
 
 # ----- series --------------------------------------------------------------------
@@ -1207,9 +1207,9 @@ def test_stopping_a_blurb_recheck_leaves_the_rest_to_look_up(tmp_path):
     wait_for_covers(lib)
     release.clear()
     lib.fetch_covers(recheck_blurbs=True)
-    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 3)
     lib.stop_fetching_covers()
     release.set()
     progress = wait_for_covers(lib)
-    assert progress["not_looked_up"] == 2
-    assert sorted(b["blurb_status"] for b in lib.snapshot()["spinner"]) == ["none"] * 4 + ["not_looked_up"] * 2
+    assert progress["not_looked_up"] == 3
+    assert sorted(b["blurb_status"] for b in lib.snapshot()["spinner"]) == ["none"] * 3 + ["not_looked_up"] * 3

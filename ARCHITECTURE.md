@@ -134,7 +134,7 @@ Hidden inside:
   and `blurb_status` (`"found"`, `"none"`, `"not_looked_up"`) so the UI
   never interprets `None` vs `""` itself.
 - **Cover queue** (`_CoverJob`): `fetch_covers` starts up to `COVER_WORKERS`
-  (4) daemon threads that pull book ids off a queue. Each finished book is
+  (3) daemon threads that pull book ids off a queue. Each finished book is
   recorded with an outcome (`"found"`, `"none"`, `"failed"`) until the next
   full fetch starts (a single-book re-fetch replaces just that book's entry). Books removed, or fully looked up, while queued are skipped; a
   cover removed mid-lookup stays removed. Progress entries are plain dicts
@@ -172,8 +172,20 @@ first, then the search. The ISBN endpoint is rate-limited, so trouble there
 falls through to the search rather than failing. Missing covers or blurbs are
 `""`; both functions raise `CoverLookupFailed` on network trouble (any
 `OSError`, `http.client` error or non-404 HTTP error, including dropped
-connections). Each lookup runs on a daemon thread that `cancel_pending()` can
-abandon, and a semaphore limits them to 4 at once.
+connections) once out of tries. Each lookup runs on a daemon thread that
+`cancel_pending()` can abandon, and a semaphore limits them to 3 at once.
+Every request goes through `_fetch`, which keeps within Open Library's rate
+limits across all threads: a `_Pacer` starts requests to openlibrary.org at
+least 1.1 s apart (its limit is 1 a second without a contact email in the
+User-Agent), and a second, separate one starts by-ISBN cover checks 3.1 s
+apart (100 per 5 minutes; covers by id aren't limited). Dropped connections,
+timeouts and 429/500/502/503/504 are tried twice more, after 3 s then 8 s, or
+the server's `Retry-After` (seconds, up to 30). A 404 means "doesn't exist" and
+isn't asked again; other HTTP errors, and being offline (the host name can't be
+looked up), fail straight away. ISBN cover checks aren't tried again, since
+trouble there falls through to the search. The timeout is 15 s. Pacing and
+back-off pauses wait on the closing flag, so `cancel_pending()` ends them at
+once.
 
 ### `api.py` — the bridge
 
@@ -250,7 +262,9 @@ Chooses the data file (`BOOK_RANDOMISER_DATA` overrides the default), builds
 `cover_finder`, so they never touch the network or the real library. Cover
 queue tests use a finder that blocks on a `threading.Event` to hold lookups
 in flight, and poll `cover_progress()` until the run settles. `test_covers.py`
-fakes `_search`/`_exists`/`urlopen`. The UI has no direct tests.
+fakes `_search`/`_exists`/`urlopen`, and an autouse fixture swaps in pacers
+with no interval and zero back-off pauses (tests that check pacing set small
+intervals of their own). The UI has no direct tests.
 
 ## Build & install
 
