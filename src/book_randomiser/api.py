@@ -79,8 +79,8 @@ class Api:
         self._lib.remove(book_id)
 
     @_reply
-    def fetch_covers(self, book_id=None, recheck_missing=False):
-        return {"progress": self._lib.fetch_covers(book_id, recheck_missing)}
+    def fetch_covers(self, book_id=None, recheck_missing=False, recheck_blurbs=False):
+        return {"progress": self._lib.fetch_covers(book_id, recheck_missing, recheck_blurbs)}
 
     @_reply
     def stop_fetching_covers(self):

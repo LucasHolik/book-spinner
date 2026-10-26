@@ -4,6 +4,7 @@ import json
 import threading
 import time
 import urllib.error
+import urllib.parse
 
 import pytest
 
@@ -255,3 +256,132 @@ def test_lookups_waiting_their_turn_never_go_online_after_closing(monkeypatch):
 def test_blurbs_come_back_as_plain_text(monkeypatch, description, blurb):
     fake_open_library(monkeypatch, works={"/works/OL1W": {"description": description}})
     assert covers.find_book("Any book").blurb == blurb
+
+
+# ----- finding the cover and blurb separately -----------------------------------------
+
+
+def fake_searches(monkeypatch, by_title, by_isbn=None, works=None):
+    """Answer title searches with by_title, ISBN searches from by_isbn, and work pages from works."""
+    asked = []
+
+    def urlopen(request, timeout=None):
+        url = request.full_url
+        asked.append(url)
+        if url.startswith("https://openlibrary.org/search.json"):
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            docs = (by_isbn or {}).get(query["isbn"][0], []) if "isbn" in query else by_title
+            return FakeResponse(json.dumps({"docs": docs}).encode())
+        if url.startswith("https://openlibrary.org/works/"):
+            key = url.removeprefix("https://openlibrary.org").removesuffix(".json")
+            if key not in (works or {}):
+                raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+            return FakeResponse(json.dumps(works[key]).encode())
+        if url.startswith("https://covers.openlibrary.org/b/isbn/"):
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        raise AssertionError(f"unexpected request: {url}")
+
+    monkeypatch.setattr(covers.urllib.request, "urlopen", urlopen)
+    return asked
+
+
+def test_find_book_gets_the_blurb_from_the_isbns_work_when_the_top_match_has_none(monkeypatch):
+    fake_searches(
+        monkeypatch,
+        by_title=[{"key": "/works/EMPTY", "title": "A Man Called Ove", "cover_i": 7}],
+        by_isbn={"9781476738024": [{"key": "/works/OVE", "title": "En man som heter Ove"}]},
+        works={"/works/EMPTY": {}, "/works/OVE": {"description": "Meet Ove."}},
+    )
+    found = covers.find_book("A Man Called Ove", "Fredrik Backman", isbn13="9781476738024")
+    assert found == covers.Found(cover_url="https://covers.openlibrary.org/b/id/7-M.jpg", blurb="Meet Ove.")
+
+
+def test_find_book_gets_a_blurb_even_when_no_cover_exists(monkeypatch):
+    fake_searches(
+        monkeypatch,
+        by_title=[{"key": "/works/OL1W", "title": "The Midnight Train"}],
+        works={"/works/OL1W": {"description": "Where would you stop?"}},
+    )
+    assert covers.find_book("The Midnight Train") == covers.Found(blurb="Where would you stop?")
+
+
+def test_find_book_gets_the_cover_and_blurb_from_different_matches(monkeypatch):
+    fake_searches(
+        monkeypatch,
+        by_title=[
+            {"key": "/works/A", "title": "Circe"},
+            {"key": "/works/B", "title": "Circe: A Novel", "cover_i": 9},
+        ],
+        works={"/works/A": {"description": "A witch on an island."}, "/works/B": {}},
+    )
+    found = covers.find_book("Circe", "Madeline Miller")
+    assert found == covers.Found(cover_url="https://covers.openlibrary.org/b/id/9-M.jpg", blurb="A witch on an island.")
+
+
+def test_find_book_ignores_other_search_results_with_a_different_title(monkeypatch):
+    asked = fake_searches(
+        monkeypatch,
+        by_title=[
+            {"key": "/works/A", "title": "Circe"},
+            {"key": "/works/SUMMARY", "title": "Summary of Circe", "cover_i": 3},
+        ],
+        works={"/works/A": {}, "/works/SUMMARY": {"description": "A study guide."}},
+    )
+    assert covers.find_book("Circe") == covers.Found()
+    assert not any("SUMMARY" in url for url in asked)
+
+
+def test_find_book_stops_asking_for_blurbs_once_one_is_found(monkeypatch):
+    docs = [{"key": f"/works/W{n}", "title": "Circe"} for n in range(5)]
+    works = {f"/works/W{n}": {"description": f"Blurb {n}."} for n in range(1, 5)} | {"/works/W0": {}}
+    asked = fake_searches(monkeypatch, by_title=docs, works=works)
+    assert covers.find_book("Circe").blurb == "Blurb 1."
+    assert [url for url in asked if "/works/" in url] == [
+        "https://openlibrary.org/works/W0.json",
+        "https://openlibrary.org/works/W1.json",
+    ]
+
+
+def test_find_book_gives_up_on_a_blurb_after_a_few_works(monkeypatch):
+    docs = [{"key": f"/works/W{n}", "title": "Circe"} for n in range(6)]
+    asked = fake_searches(monkeypatch, by_title=docs, works={f"/works/W{n}": {} for n in range(6)})
+    assert covers.find_book("Circe").blurb == ""
+    assert len([url for url in asked if "/works/" in url]) == 3
+
+
+def test_find_book_without_an_isbn_does_not_search_by_isbn(monkeypatch):
+    asked = fake_searches(monkeypatch, by_title=[])
+    covers.find_book("Circe", "Madeline Miller")
+    assert not any("isbn" in url for url in asked)
+
+
+def test_find_book_searches_by_isbn_10_when_there_is_no_isbn_13(monkeypatch):
+    fake_searches(
+        monkeypatch,
+        by_title=[],
+        by_isbn={"0316556343": [{"key": "/works/OL1W", "title": "Circe", "cover_i": 5}]},
+        works={"/works/OL1W": {"description": "A witch on an island."}},
+    )
+    found = covers.find_book("Circe", isbn="0316556343")
+    assert found == covers.Found(cover_url="https://covers.openlibrary.org/b/id/5-M.jpg", blurb="A witch on an island.")
+
+
+def test_find_book_asks_about_a_work_once_even_when_both_searches_find_it(monkeypatch):
+    doc = {"key": "/works/OL1W", "title": "Circe"}
+    asked = fake_searches(monkeypatch, by_title=[doc], by_isbn={"9780316556347": [doc]}, works={"/works/OL1W": {}})
+    assert covers.find_book("Circe", isbn13="9780316556347") == covers.Found()
+    assert [url for url in asked if "/works/" in url] == ["https://openlibrary.org/works/OL1W.json"]
+
+
+def test_bold_text_running_over_several_lines_is_unmarked(monkeypatch):
+    description = "**NATIONAL BESTSELLER\nWINNER of a prize**\n\nA journey through Taiwan."
+    fake_open_library(monkeypatch, works={"/works/OL1W": {"description": description}})
+    assert covers.find_book("Two Trees Make a Forest").blurb == (
+        "NATIONAL BESTSELLER\nWINNER of a prize\n\nA journey through Taiwan."
+    )
+
+
+def test_bold_markers_in_different_paragraphs_are_left_alone(monkeypatch):
+    description = "Rated **five\n\nstars** by readers."
+    fake_open_library(monkeypatch, works={"/works/OL1W": {"description": description}})
+    assert covers.find_book("Circe").blurb == "Rated **five\n\nstars** by readers."

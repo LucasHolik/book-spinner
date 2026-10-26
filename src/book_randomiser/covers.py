@@ -4,9 +4,12 @@
     find_cover_url(title, author, isbn, isbn13) -> just the cover URL
     cancel_pending()                        -> the app is closing: give up on every lookup
 
-Both lookups raise CoverLookupFailed on network trouble. Blurbs come back as
-plain text, paragraphs separated by blank lines, with Open Library's markdown,
-links and "Also contained in" lists taken out.
+Both lookups raise CoverLookupFailed on network trouble. The cover and the
+blurb are found separately: Open Library often has one for a book but not the
+other, or keeps them on different records of the same book, so each comes from
+the best match that has one. Blurbs come back as plain text, paragraphs
+separated by blank lines, with Open Library's markdown, links and "Also
+contained in" lists taken out.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from typing import Callable, TypeVar
 T = TypeVar("T")
 _USER_AGENT = "BookRandomiser/1.0 (personal desktop app)"
 _TIMEOUT = 6
+_BLURB_TRIES = 3  # works asked for a description before giving up
 # Be polite to Open Library: the UI may ask for dozens of covers at once.
 _slots = threading.BoundedSemaphore(4)
 _closing = threading.Event()
@@ -101,9 +105,33 @@ def _lookup_book(title: str, author: str, isbn: str, isbn13: str) -> Found:
     with _slots:
         if _closing.is_set():
             raise CoverLookupFailed("the app is closing")
-        doc = _search_doc(title, author)
-        blurb = _blurb(doc["key"]) if doc.get("key") else ""
-        return Found(cover_url=_isbn_cover(isbn, isbn13) or _cover_from(doc), blurb=blurb)
+        works = _candidates(title, author, isbn13 or isbn)
+        # Each stops at the first match that has one, so a missing cover never costs the blurb.
+        blurb = next(filter(None, (_blurb(w["key"]) for w in works[:_BLURB_TRIES])), "")
+        cover = _isbn_cover(isbn, isbn13) or next(filter(None, map(_cover_from, works)), "")
+        return Found(cover_url=cover, blurb=blurb)
+
+
+def _candidates(title: str, author: str, isbn: str) -> list[dict]:
+    """Open Library works that are probably this book, best first.
+
+    The title search's top match comes first, then the
+    work this ISBN belongs to (the title search sometimes misses it, or finds
+    an empty duplicate), then other search results with the same title.
+    """
+    found = _search_docs({"title": title, **({"author": author} if author else {})}, limit=5)
+    by_isbn = _search_docs({"isbn": isbn}, limit=1) if isbn else []
+    same_title = [d for d in found[1:] if _main_title(d.get("title", "")) == _main_title(title)]
+    works: dict[str, dict] = {}
+    for doc in found[:1] + by_isbn + same_title:
+        if doc.get("key"):
+            works.setdefault(doc["key"], doc)
+    return list(works.values())
+
+
+def _main_title(title: str) -> str:
+    """The part of a title before any subtitle, folded for comparing: "The Hobbit: …" -> "the hobbit"."""
+    return " ".join(re.sub(r"[\W_]+", " ", title.partition(":")[0].casefold()).split())
 
 
 def _isbn_cover(isbn: str, isbn13: str) -> str:
@@ -122,16 +150,15 @@ def _isbn_cover(isbn: str, isbn13: str) -> str:
 
 
 def _search(title: str, author: str) -> str:
-    return _cover_from(_search_doc(title, author))
+    docs = _search_docs({"title": title, **({"author": author} if author else {})}, limit=1)
+    return _cover_from(docs[0]) if docs else ""
 
 
-def _search_doc(title: str, author: str) -> dict:
-    """Open Library's best match for the book: {"key": "/works/…", "cover_i": …}, or {}."""
-    params = {"title": title, "fields": "key,cover_i", "limit": "1"}
-    if author:
-        params["author"] = author
+def _search_docs(query: dict, limit: int) -> list[dict]:
+    """Open Library's best matches: [{"key": "/works/…", "title": …, "cover_i": …}, …]."""
+    params = {**query, "fields": "key,title,cover_i", "limit": str(limit)}
     docs = _get_json("https://openlibrary.org/search.json?" + urllib.parse.urlencode(params)).get("docs", [])
-    return docs[0] if docs else {}
+    return [d for d in docs if isinstance(d, dict)]
 
 
 def _cover_from(doc: dict) -> str:
@@ -155,7 +182,7 @@ def _clean_blurb(text: str) -> str:
     text = re.sub(r"^\s*\[\d+\]:.*$", "", text, flags=re.M)  # [1]: https://…
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)  # [text](url)
     text = re.sub(r"\[([^\]]*)\]\[\d*\]", r"\1", text)  # [text][1]
-    text = re.sub(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", r"\2", text)  # **bold**
+    text = re.sub(r"(\*\*|__)(?=\S)((?:(?!\n\s*\n).)+?)(?<=\S)\1", r"\2", text, flags=re.S)  # **bold**, even over lines
     text = re.sub(r"\*(?=\S)(.+?)(?<=\S)\*", r"\1", text)  # *italic*
     text = re.sub(r"(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)", r"\1", text)  # _italic_
     text = re.sub(r"^\s*#+\s*", "", text, flags=re.M)  # headings

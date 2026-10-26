@@ -1060,3 +1060,156 @@ def test_removing_a_cover_mid_lookup_still_saves_the_blurb(tmp_path):
     wait_for_covers(lib)
     [saved] = lib.snapshot()["spinner"]
     assert (saved["cover_url"], saved["cover_removed"], saved["blurb"]) == ("", True, "All about Circe.")
+
+
+# ----- covers and blurbs independently -------------------------------------------------
+
+
+def status(book):
+    return book["cover_status"], book["blurb_status"]
+
+
+def test_each_book_says_whether_it_has_a_cover_and_blurb(tmp_path):
+    online = {
+        "Both": covers.Found("https://example.test/both.jpg", "A blurb."),
+        "Cover only": covers.Found("https://example.test/cover.jpg", ""),
+        "Blurb only": covers.Found("", "Just a blurb."),
+        "Neither": covers.Found(),
+        "Removed": covers.Found("https://example.test/wrong.jpg", ""),
+    }
+    lib = make_library(tmp_path, cover_finder=lambda **q: online[q["title"]])
+    ids = {title: lib.add(title)["id"] for title in online}
+    assert {status(b) for b in lib.snapshot()["spinner"]} == {("not_looked_up", "not_looked_up")}
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    lib.remove_cover(ids["Removed"])
+    lib.add("Not looked up")
+    assert {b["title"]: status(b) for b in lib.snapshot()["spinner"]} == {
+        "Both": ("found", "found"),
+        "Cover only": ("found", "none"),
+        "Blurb only": ("none", "found"),
+        "Neither": ("none", "none"),
+        "Removed": ("removed", "none"),
+        "Not looked up": ("not_looked_up", "not_looked_up"),
+    }
+
+
+def test_statuses_are_not_saved(tmp_path):
+    lib = make_library(tmp_path)
+    lib.add("Circe")
+    saved = json.loads((tmp_path / "library.json").read_text())["spinner"][0]
+    assert "cover_status" not in saved and "blurb_status" not in saved
+
+
+def test_a_blurb_is_kept_when_there_is_no_cover_and_vice_versa(tmp_path):
+    online = {"Blurb only": covers.Found("", "Just a blurb."), "Cover only": covers.Found("https://example.test/c.jpg")}
+    lib = make_library(tmp_path, cover_finder=lambda **q: online[q["title"]])
+    for title in online:
+        lib.add(title)
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    saved = {b["title"]: (b["cover_url"], b["blurb"]) for b in make_library(tmp_path).snapshot()["spinner"]}
+    assert saved == {"Blurb only": ("", "Just a blurb."), "Cover only": ("https://example.test/c.jpg", "")}
+    assert lib.cover_progress()["not_looked_up"] == 0
+
+
+def test_cover_progress_says_how_each_book_stands(tmp_path):
+    lib = make_library(tmp_path, cover_finder=lambda **q: covers.Found("", "A blurb."))
+    lib.add("Circe")
+    lib.fetch_covers()
+    [finished] = wait_for_covers(lib)["finished"]
+    assert (finished["outcome"], status(finished)) == ("none", ("none", "found"))
+
+
+def test_recheck_blurbs_asks_again_about_books_with_no_blurb_and_keeps_the_cover(tmp_path):
+    online = {
+        "Late blurb": covers.Found("https://example.test/late.jpg", ""),
+        "Has a blurb": covers.Found("https://example.test/has.jpg", "Already here."),
+        "Still nothing": covers.Found("https://example.test/still.jpg", ""),
+    }
+    calls = []
+
+    def finder(**query):
+        calls.append(query["title"])
+        return online[query["title"]]
+
+    lib = make_library(tmp_path, cover_finder=finder)
+    for title in online:
+        lib.add(title)
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    online["Late blurb"] = covers.Found("https://example.test/a-different-cover.jpg", "Added since.")
+    calls.clear()
+    lib.fetch_covers(recheck_blurbs=True)
+    wait_for_covers(lib)
+    assert sorted(calls) == ["Late blurb", "Still nothing"]
+    saved = {b["title"]: (b["cover_url"], b["blurb"]) for b in make_library(tmp_path).snapshot()["spinner"]}
+    assert saved == {
+        "Late blurb": ("https://example.test/late.jpg", "Added since."),
+        "Has a blurb": ("https://example.test/has.jpg", "Already here."),
+        "Still nothing": ("https://example.test/still.jpg", ""),
+    }
+
+
+def test_recheck_blurbs_leaves_removed_covers_alone(tmp_path):
+    calls = []
+    lib = make_library(tmp_path, cover_finder=lambda **q: calls.append(q["title"]) or "https://example.test/c.jpg")
+    removed = lib.add("Removed one")
+    lib.add("No blurb")
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    lib.remove_cover(removed["id"])
+    calls.clear()
+    lib.fetch_covers(recheck_blurbs=True)
+    wait_for_covers(lib)
+    assert calls == ["No blurb"]
+    assert {b["title"]: b["blurb_status"] for b in lib.snapshot()["spinner"]} == {
+        "Removed one": "none",
+        "No blurb": "none",
+    }
+
+
+def test_each_recheck_only_asks_about_what_is_missing(tmp_path):
+    online = {
+        "Has no cover": covers.Found("", "A blurb."),
+        "Has no blurb": covers.Found("https://example.test/c.jpg", ""),
+        "Has both": covers.Found("https://example.test/both.jpg", "A blurb."),
+    }
+    calls = []
+
+    def finder(**query):
+        calls.append(query["title"])
+        return online[query["title"]]
+
+    lib = make_library(tmp_path, cover_finder=finder)
+    for title in online:
+        lib.add(title)
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    for flags, asked in (
+        (dict(recheck_missing=True), ["Has no cover"]),
+        (dict(recheck_blurbs=True), ["Has no blurb"]),
+        (dict(recheck_missing=True, recheck_blurbs=True), ["Has no blurb", "Has no cover"]),
+    ):
+        calls.clear()
+        lib.fetch_covers(**flags)
+        wait_for_covers(lib)
+        assert sorted(calls) == asked, flags
+
+
+def test_stopping_a_blurb_recheck_leaves_the_rest_to_look_up(tmp_path):
+    release = threading.Event()
+    lib = make_library(tmp_path, cover_finder=held_finder(release, url="https://example.test/c.jpg"))
+    for n in range(6):
+        lib.add(f"Book {n}")
+    release.set()
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    release.clear()
+    lib.fetch_covers(recheck_blurbs=True)
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 4)
+    lib.stop_fetching_covers()
+    release.set()
+    progress = wait_for_covers(lib)
+    assert progress["not_looked_up"] == 2
+    assert sorted(b["blurb_status"] for b in lib.snapshot()["spinner"]) == ["none"] * 4 + ["not_looked_up"] * 2

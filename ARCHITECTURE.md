@@ -7,7 +7,7 @@ is the window. The two talk through pywebview's JS bridge
 
 ```
 ┌──────────────── ui/ (HTML/CSS/JS in a pywebview window) ───────────────┐
-│  app.js  — state, rendering, dialogs, import, cover queue, toasts      │
+│  app.js  — state, rendering, dialogs, import, book info queue, toasts  │
 │  wheel.js — the canvas wheel (createWheel)                             │
 └───────────────────────────────┬────────────────────────────────────────┘
                                 │ window.pywebview.api.<method>()
@@ -70,7 +70,7 @@ Public interface (all methods are thread-safe and save immediately):
 
 | Method | Does |
 | --- | --- |
-| `snapshot()` | `{"spinner": [...], "history": [...]}` as plain dicts, series gathered together (see **Series**). Each book dict adds UI keys that aren't saved: `sort_title`, `search_text`, `series_name`, `series_number`, `series_sort` and `on_wheel` |
+| `snapshot()` | `{"spinner": [...], "history": [...]}` as plain dicts, series gathered together (see **Series**). Each book dict adds UI keys that aren't saved: `sort_title`, `search_text`, `series_name`, `series_number`, `series_sort`, `on_wheel`, `cover_status` and `blurb_status` (see **Blurbs**) |
 | `add(title, author="")` | adds to spinner; raises `DuplicateBook` if already on either shelf |
 | `import_goodreads(csv_text)` | applies shelf rules, returns `ImportSummary` counts |
 | `pick(exclude_id=None)` | random book from the wheel (spinner books with `on_wheel`); changes nothing |
@@ -78,7 +78,7 @@ Public interface (all methods are thread-safe and save immediately):
 | `put_back(book_id)` | moves a book from history back to spinner |
 | `remove(book_id)` | deletes from either shelf |
 | `cover(book_id)` | cover URL (`""` if none), looked up now if needed and cached |
-| `fetch_covers(book_id=None, recheck_missing=False)` | no id: queues every book whose cover or blurb hasn't been looked up (wheel first; books with a removed cover skipped) and starts fetching in the background. `recheck_missing` also re-queues books that had no cover, in case one's been added online. With an id: looks that one book's cover and blurb up again at the front of the queue (how removed covers come back). Returns progress |
+| `fetch_covers(book_id=None, recheck_missing=False, recheck_blurbs=False)` | no id: queues every book whose cover or blurb hasn't been looked up (wheel first; books with a removed cover skipped) and starts fetching in the background. `recheck_missing` also re-queues books that had no cover, and `recheck_blurbs` books that had no blurb, in case one's been added online; what a book already has is kept. With an id: looks that one book's cover and blurb up again at the front of the queue (how removed covers come back). Returns progress |
 | `stop_fetching_covers()` | drops the rest of the queue; lookups under way finish; returns progress |
 | `cover_progress()` | `{"running", "stopping", "queued", "working", "finished", "removed", "not_looked_up", "no_cover"}` |
 | `remove_cover(book_id)` | takes the cover off (`cover_url = ""`, `cover_removed = True`); only `fetch_covers(book_id)` brings it back |
@@ -123,19 +123,24 @@ Hidden inside:
   `covers.Found(cover_url, blurb)` (a finder may return just a URL string,
   which means no blurb). `blurb` is `None` (not looked up), `""` (none) or
   plain text with paragraphs split by blank lines; it's in every book dict, so
-  the result card gets it from `pick`. A book is looked up while its cover
+  the result card gets it from `pick`. Cover and blurb are independent: a
+  lookup keeps whichever it finds. A book is looked up while its cover
   *or* blurb is `None`, except that a removed cover (likely the wrong book)
   holds its blurb back too. A lookup only fills in what's missing: an existing
   cover is kept, a no-cover book takes a newly found one, a cover removed
   mid-lookup stays removed. Save files from before blurbs load with `blurb =
-  None`, so the next full fetch adds them.
+  None`, so the next full fetch adds them. Book dicts (and progress entries)
+  carry `cover_status` (`"found"`, `"none"`, `"removed"`, `"not_looked_up"`)
+  and `blurb_status` (`"found"`, `"none"`, `"not_looked_up"`) so the UI
+  never interprets `None` vs `""` itself.
 - **Cover queue** (`_CoverJob`): `fetch_covers` starts up to `COVER_WORKERS`
   (4) daemon threads that pull book ids off a queue. Each finished book is
   recorded with an outcome (`"found"`, `"none"`, `"failed"`) until the next
   full fetch starts (a single-book re-fetch replaces just that book's entry). Books removed, or fully looked up, while queued are skipped; a
   cover removed mid-lookup stays removed. Progress entries are plain dicts
-  `{"id", "title", "author", "cover_url", "cover_removed"}` (+ `"outcome"`),
-  read live so removals show up. `close()` empties the queue and cancels
+  `{"id", "title", "author", "cover_url", "cover_removed", "cover_status",
+  "blurb_status"}` (+ `"outcome"`, which is about the cover: found, none or
+  failed), read live so removals show up. `close()` empties the queue and cancels
   in-flight lookups.
 
 Errors meant for the user are `LibraryError` (and subclass `DuplicateBook`)
@@ -153,9 +158,13 @@ for `Library`'s series rules. Raises
 ### `covers.py` — cover and blurb lookup
 
 `find_book(title, author, isbn, isbn13) -> Found(cover_url, blurb)` is what
-`Library` uses. It searches Open Library by title/author for the best-matching
-work, reads that work's `description` as the blurb, and takes the ISBN cover
-if there is one, else the search result's cover. The blurb is cleaned to plain
+`Library` uses. Cover and blurb are found separately, because Open Library
+often has one but not the other, or keeps them on different records of the
+same book. It gathers candidate works, best first: the title/author search's
+top match, the work the ISBN belongs to (an ISBN search), then other search
+results with the same main title (so "Summary of X" never counts). The blurb
+is the first `description` among the first 3 candidates; the cover is the
+ISBN cover if there is one, else the first candidate with a cover. The blurb is cleaned to plain
 text: markdown emphasis and links removed, reference links dropped, and
 everything from a `----------` line (Open Library's "Also contained in" lists)
 cut off. `find_cover_url(...) -> str` is the cover-only lookup: ISBN covers
@@ -213,17 +222,26 @@ Chooses the data file (`BOOK_RANDOMISER_DATA` overrides the default), builds
   next book.
 - **Import**: native file dialog (`choose_goodreads_file`) or drag-and-drop
   (`import_goodreads_text`) → `Library.import_goodreads` → summary dialog.
-- **Covers**: the top-bar **Book covers** button opens the covers dialog and
-  refreshes `cover_progress`; nothing is fetched until **Fetch book covers**
-  inside it → `fetch_covers()` (blurbs come in the same lookups); **Check
-  again for the N with no cover** → `fetch_covers(null, true)`. While `progress.running`, the UI polls
-  `cover_progress` every 500 ms, renders the queue, and paints covers from
-  `finished` as they land; when the run ends it calls `state` once to sync.
+- **Book information** (covers and blurbs): the top-bar **Book information**
+  button opens its dialog and refreshes `cover_progress`; nothing is fetched
+  until **Fetch book information** inside it → `fetch_covers()`; **Check
+  again for the N missing a cover or blurb** → `fetch_covers(null, true,
+  true)`. **Your books** groups every book by `cover_status`/`blurb_status`
+  (cover and blurb, cover only, blurb only, neither, not checked yet); clicking
+  a group lists its books. While `progress.running`, the UI polls
+  `cover_progress` every 500 ms, renders the queue, and paints covers (and
+  updates the statuses) from `finished` as they land; when the run ends it
+  calls `state` once to sync.
   Each list is rebuilt only when its contents change, so buttons in it stay
   clickable. **Stop fetching** → `stop_fetching_covers`. The 🖼 button on a
   book row (two clicks) → `remove_cover`; the book then appears under
   **Manually removed covers**, whose **Fetch again** → `fetch_covers(id)`. On
   start the UI checks `cover_progress` so a run survives a page reload.
+- **Book popup**: clicking a book in either list (or in a Book information
+  group) opens a card with its cover (left out if it has none), title, series,
+  author and blurb, or a line saying the blurb hasn't been fetched yet or
+  Open Library has none. During a fetch it calls `state` first, since blurbs
+  only reach the page with the state.
 
 ## Tests
 

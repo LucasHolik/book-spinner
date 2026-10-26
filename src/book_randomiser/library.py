@@ -13,6 +13,7 @@
     lib.fetch_covers()          -> starts finding covers and blurbs for every book not yet looked up
     lib.fetch_covers(book_id)   -> looks that one book up again (e.g. a removed cover)
     lib.fetch_covers(recheck_missing=True) -> also asks again about books with no cover
+    lib.fetch_covers(recheck_blurbs=True)  -> also asks again about books with no blurb
     lib.stop_fetching_covers()  -> drops the rest of the queue (lookups under way finish)
     lib.cover_progress()        -> {"running", "stopping", "queued", "working", "finished",
                                     "removed", "not_looked_up", "no_cover"}
@@ -23,7 +24,9 @@ Only the next book of each series is on the wheel: the lowest-numbered one
 on the spinner. The rest wait their turn on the spinner list.
 
 Each book's blurb ("" if none, None until looked up) is found by the same lookup
-as its cover and comes with it in every book dict.
+as its cover and comes with it in every book dict. The two are independent: a
+lookup keeps whichever it finds, and every book dict says how each stands
+("cover_status", "blurb_status").
 
 Callers never deal with storage, duplicate detection, Goodreads quirks, series
 order or cover lookups — those all live in here. Every method is thread-safe and
@@ -68,6 +71,11 @@ _HISTORY_VERBS = {
 COVER_FOUND = "found"
 COVER_NONE = "none"  # Open Library has no cover for it
 COVER_FAILED = "failed"  # network trouble: it stays un-looked-up so the next fetch retries
+# How a book's cover and blurb stand, as "cover_status" and "blurb_status" in its dicts.
+FOUND = "found"
+NONE_FOUND = "none"  # looked up, Open Library has none
+NOT_LOOKED_UP = "not_looked_up"
+REMOVED = "removed"  # covers only: she took it off
 COVER_WORKERS = 4  # matches covers.py's own limit on concurrent requests
 
 
@@ -155,6 +163,8 @@ class Library:
         - "series_sort": the series name folded like sort_title ("" if none).
         - "on_wheel": False for spinner books waiting for an earlier book in
           their series, and for every history book.
+        - "cover_status": FOUND, NONE_FOUND, NOT_LOOKED_UP or REMOVED.
+        - "blurb_status": FOUND, NONE_FOUND or NOT_LOOKED_UP.
         """
         with self._lock:
             on_wheel = {b.id for b in self._wheel()}
@@ -285,14 +295,17 @@ class Library:
         self._look_up_cover(book)
         return book.cover_url or ""
 
-    def fetch_covers(self, book_id: str | None = None, recheck_missing: bool = False) -> dict:
+    def fetch_covers(
+        self, book_id: str | None = None, recheck_missing: bool = False, recheck_blurbs: bool = False
+    ) -> dict:
         """Start fetching covers in the background and return the progress.
 
         With no book_id: queue every book whose cover or blurb hasn't been
         looked up, wheel books first. Calling it while a fetch is running just adds any
         books that have turned up since. Books with a removed cover are left alone.
         recheck_missing also queues books Open Library had no cover for last
-        time, in case one has been added since.
+        time, in case one has been added since; recheck_blurbs does the same
+        for books it had no blurb for. Whatever a book already has is kept.
 
         With a book_id: look that book's cover and blurb up again, even if
         they were found, or the cover removed, before. It jumps to the front of the queue.
@@ -309,9 +322,11 @@ class Library:
                         continue
                     if recheck_missing and book.cover_url == "" and not book.cover_removed:
                         book.cover_url = None  # back to "not looked up" until it's asked again
+                    if recheck_blurbs and book.blurb == "" and not book.cover_removed:
+                        book.blurb = None
                     if _needs_lookup(book):
                         job.queue.append(book.id)
-                if recheck_missing:
+                if recheck_missing or recheck_blurbs:
                     self._save()
             else:
                 book = self._book(book_id)
@@ -340,9 +355,10 @@ class Library:
     def cover_progress(self) -> dict:
         """What the cover fetch is doing: books queued, being looked up, and finished.
 
-        Each book is {"id", "title", "author", "cover_url", "cover_removed"};
+        Each book is {"id", "title", "author", "cover_url", "cover_removed",
+        "cover_status", "blurb_status"} (statuses as in snapshot(), read live);
         finished ones also have "outcome" (COVER_FOUND, COVER_NONE or
-        COVER_FAILED). The finished list is kept until the next full fetch
+        COVER_FAILED: whether a cover was found, or the lookup failed). The finished list is kept until the next full fetch
         starts. "removed" lists every book whose cover she took off.
         "not_looked_up" counts the books a new fetch would add: cover or blurb
         never looked up, failed, or stopped short. "no_cover" counts the books Open Library
@@ -535,6 +551,7 @@ def _for_ui(book: Book, on_wheel: bool, names: dict[str, str]) -> dict:
         "series_number": goodreads.series_position(book.series)[1] if book.series else "",
         "series_sort": _norm(name),
         "on_wheel": on_wheel,
+        **_statuses(book),
     }
 
 
@@ -599,7 +616,19 @@ def _cover_info(book: Book) -> dict:
         "author": book.author,
         "cover_url": book.cover_url or "",
         "cover_removed": book.cover_removed,
+        **_statuses(book),
     }
+
+
+def _statuses(book: Book) -> dict:
+    if book.cover_removed:
+        cover = REMOVED
+    elif book.cover_url is None:
+        cover = NOT_LOOKED_UP
+    else:
+        cover = FOUND if book.cover_url else NONE_FOUND
+    blurb = NOT_LOOKED_UP if book.blurb is None else FOUND if book.blurb else NONE_FOUND
+    return {"cover_status": cover, "blurb_status": blurb}
 
 
 def _by_id(shelf: list[Book], book_id: str) -> Book | None:

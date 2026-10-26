@@ -91,3 +91,14 @@ def test_state_includes_sort_and_search_keys(tmp_path):
     [book] = api.state()["state"]["spinner"]
     assert book["sort_title"] == "hobbit"
     assert book["search_text"] == "the hobbit tolkien"
+
+
+def test_fetch_covers_can_recheck_books_with_no_blurb(tmp_path):
+    api = make_api(tmp_path)
+    api.add("Circe")
+    api.fetch_covers()
+    wait_until_idle(api)
+    assert api.state()["state"]["spinner"][0]["blurb_status"] == "none"
+    res = api.fetch_covers(None, False, True)
+    assert res["ok"] and [b["title"] for b in res["progress"]["queued"] + res["progress"]["working"]] == ["Circe"]
+    wait_until_idle(api)
