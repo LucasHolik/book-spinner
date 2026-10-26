@@ -913,3 +913,150 @@ def test_snapshot_gives_each_series_a_sort_name(tmp_path):
     lib.add("Mockingjay (Hunger Games #3)")
     lib.add("Circe")
     assert [b["series_sort"] for b in lib.snapshot()["spinner"]] == ["hunger games", "hunger games", ""]
+
+
+# ----- blurbs --------------------------------------------------------------------
+
+
+def fake_books(**query):
+    if query["title"].startswith("Offline"):
+        raise covers.CoverLookupFailed("no network")
+    return covers.Found(
+        cover_url=f"https://example.test/{query['title']}.jpg",
+        blurb=f"All about {query['title']}.",
+    )
+
+
+def test_blurbs_are_fetched_with_covers_and_saved(tmp_path):
+    lib = make_library(tmp_path, cover_finder=fake_books)
+    lib.add("Circe")
+    lib.add("Offline book")
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    saved = {b["title"]: (b["cover_url"], b["blurb"]) for b in make_library(tmp_path).snapshot()["spinner"]}
+    assert saved == {
+        "Circe": ("https://example.test/Circe.jpg", "All about Circe."),
+        "Offline book": (None, None),
+    }
+
+
+def test_new_books_have_no_blurb_until_looked_up(tmp_path):
+    lib = make_library(tmp_path)
+    assert lib.add("Circe")["blurb"] is None
+
+
+def test_picked_book_carries_its_blurb(tmp_path):
+    lib = make_library(tmp_path, cover_finder=fake_books)
+    lib.add("Circe")
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    assert lib.pick()["blurb"] == "All about Circe."
+
+
+def test_a_finder_with_only_covers_leaves_blurbs_empty(tmp_path):
+    calls = []
+    lib = make_library(tmp_path, cover_finder=lambda **q: calls.append(q) or "https://example.test/c.jpg")
+    lib.add("Circe")
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    assert lib.snapshot()["spinner"][0]["blurb"] == ""
+    assert lib.cover_progress()["not_looked_up"] == 0
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    assert len(calls) == 1
+
+
+def test_old_books_get_a_blurb_keep_their_cover_and_fill_in_a_missing_one(tmp_path):
+    # A save file from before blurbs: covers looked up, no "blurb" key.
+    old = {
+        "version": 1,
+        "spinner": [
+            {"title": "Circe", "id": "circe", "cover_url": "https://example.test/old-circe.jpg"},
+            {"title": "No cover", "id": "none", "cover_url": ""},
+        ],
+        "history": [{"title": "Beloved", "id": "beloved", "cover_url": "https://example.test/old-beloved.jpg"}],
+    }
+    (tmp_path / "library.json").write_text(json.dumps(old))
+    lib = make_library(tmp_path, cover_finder=fake_books)
+    assert lib.cover_progress()["not_looked_up"] == 3
+    lib.fetch_covers()
+    progress = wait_for_covers(lib)
+    assert {b["title"]: b["outcome"] for b in progress["finished"]} == {
+        "Circe": "found",
+        "No cover": "found",
+        "Beloved": "found",
+    }
+    state = make_library(tmp_path).snapshot()
+    books = {b["title"]: (b["cover_url"], b["blurb"]) for b in state["spinner"] + state["history"]}
+    assert books == {
+        "Circe": ("https://example.test/old-circe.jpg", "All about Circe."),
+        "No cover": ("https://example.test/No cover.jpg", "All about No cover."),
+        "Beloved": ("https://example.test/old-beloved.jpg", "All about Beloved."),
+    }
+
+
+def test_checking_again_for_a_cover_keeps_the_blurb_already_found(tmp_path):
+    blurbs = iter(["The first blurb.", "A different blurb."])
+    covers_found = iter(["", "https://example.test/late.jpg"])
+    lib = make_library(tmp_path, cover_finder=lambda **q: covers.Found(next(covers_found), next(blurbs)))
+    lib.add("Circe")
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    lib.fetch_covers(recheck_missing=True)
+    wait_for_covers(lib)
+    [saved] = make_library(tmp_path).snapshot()["spinner"]
+    assert (saved["cover_url"], saved["blurb"]) == ("https://example.test/late.jpg", "The first blurb.")
+
+
+def test_books_with_a_removed_cover_dont_get_a_blurb(tmp_path):
+    calls = []
+
+    def finder(**query):
+        calls.append(query["title"])
+        return fake_books(**query)
+
+    old = {
+        "version": 1,
+        "spinner": [{"title": "Wrong book", "id": "wrong", "cover_url": "", "cover_removed": True}],
+        "history": [],
+    }
+    (tmp_path / "library.json").write_text(json.dumps(old))
+    lib = make_library(tmp_path, cover_finder=finder)
+    assert lib.cover_progress()["not_looked_up"] == 0
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    assert calls == []
+    assert lib.snapshot()["spinner"][0]["blurb"] is None
+
+
+def test_fetching_one_book_again_looks_up_its_blurb_again(tmp_path):
+    blurbs = iter(["The wrong blurb.", "The right blurb."])
+    lib = make_library(
+        tmp_path, cover_finder=lambda **q: covers.Found("https://example.test/c.jpg", next(blurbs))
+    )
+    book = lib.add("Circe")
+    lib.fetch_covers()
+    wait_for_covers(lib)
+    lib.remove_cover(book["id"])
+    lib.fetch_covers(book["id"])
+    wait_for_covers(lib)
+    [saved] = make_library(tmp_path).snapshot()["spinner"]
+    assert (saved["cover_url"], saved["blurb"]) == ("https://example.test/c.jpg", "The right blurb.")
+
+
+def test_removing_a_cover_mid_lookup_still_saves_the_blurb(tmp_path):
+    release = threading.Event()
+
+    def held(**query):
+        release.wait(5)
+        return fake_books(**query)
+
+    lib = make_library(tmp_path, cover_finder=held)
+    book = lib.add("Circe")
+    lib.fetch_covers()
+    wait_for_covers(lib, until=lambda p: len(p["working"]) == 1)
+    lib.remove_cover(book["id"])
+    release.set()
+    wait_for_covers(lib)
+    [saved] = lib.snapshot()["spinner"]
+    assert (saved["cover_url"], saved["cover_removed"], saved["blurb"]) == ("", True, "All about Circe.")
