@@ -385,10 +385,10 @@ function coverSummary(job) {
   const left = job.not_looked_up;
   if (c.total === 0 && !left) {
     const none = job.no_cover;
-    if (!none) return "Every book has been checked for a cover.";
+    if (!none) return "Every book has been checked for a cover and blurb.";
     return `Every book has been checked. ${none} ${plural(none, "book")} had no cover on Open Library.`;
   }
-  if (c.total === 0) return `${left} ${plural(left, "book")} ${left === 1 ? "hasn’t" : "haven’t"} been checked for a cover yet.`;
+  if (c.total === 0) return `${left} ${plural(left, "book")} ${left === 1 ? "hasn’t" : "haven’t"} been checked for a cover and blurb yet.`;
   const parts = [];
   if (c.total) parts.push(`Found ${c.found} ${plural(c.found, "cover")}.`);
   if (c.none) parts.push(`${c.none} ${plural(c.none, "book")} ${c.none === 1 ? "has" : "have"} no cover on Open Library.`);
@@ -531,6 +531,9 @@ function showResult(book) {
   $("#result-series").textContent = book.series;
   $("#result-series").hidden = !book.series;
   $("#result-author").textContent = book.author ? `by ${book.author}` : "";
+  $("#result-blurb").textContent = book.blurb || "";
+  $("#result-blurb").hidden = !book.blurb;
+  $("#result-blurb").scrollTop = 0;
   const cover = $("#result-cover");
   paintCover(cover, book);
   $("#result-reroll").disabled = wheelBooks().length < 2;

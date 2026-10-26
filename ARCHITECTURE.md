@@ -18,7 +18,7 @@ is the window. The two talk through pywebview's JS bridge
           library.py — Library: all rules, state and storage
                  │                         │
                  ▼                         ▼
-     goodreads.py — parse CSV    covers.py — Open Library lookup
+     goodreads.py — parse CSV    covers.py — Open Library cover + blurb
                  │
                  ▼
   ~/Library/Application Support/Book Randomiser/library.json
@@ -35,7 +35,7 @@ src/book_randomiser/
   api.py         Api class exposed to JS
   library.py     Library, Book, ImportSummary, LibraryError, matching rules
   goodreads.py   Goodreads export CSV → GoodreadsRecord list
-  covers.py      title/author/ISBN → Open Library cover URL
+  covers.py      title/author/ISBN → Open Library cover URL and blurb
   ui/
     index.html   markup for the main layout and dialogs
     style.css    all styling
@@ -57,7 +57,7 @@ environment.yml  conda env (python, pywebview, pillow, pytest)
 
 ### `library.py` — the core
 
-`Library(path, rng=None, cover_finder=covers.find_cover_url)` holds two
+`Library(path, rng=None, cover_finder=covers.find_book)` holds two
 shelves of `Book`s:
 
 - **spinner**: books for the wheel. Only the next book of each series is
@@ -78,7 +78,7 @@ Public interface (all methods are thread-safe and save immediately):
 | `put_back(book_id)` | moves a book from history back to spinner |
 | `remove(book_id)` | deletes from either shelf |
 | `cover(book_id)` | cover URL (`""` if none), looked up now if needed and cached |
-| `fetch_covers(book_id=None, recheck_missing=False)` | no id: queues every book whose cover hasn't been looked up (wheel first; removed covers skipped) and starts fetching in the background. `recheck_missing` also re-queues books that had no cover, in case one's been added online. With an id: looks that one book up again at the front of the queue (how removed covers come back). Returns progress |
+| `fetch_covers(book_id=None, recheck_missing=False)` | no id: queues every book whose cover or blurb hasn't been looked up (wheel first; books with a removed cover skipped) and starts fetching in the background. `recheck_missing` also re-queues books that had no cover, in case one's been added online. With an id: looks that one book's cover and blurb up again at the front of the queue (how removed covers come back). Returns progress |
 | `stop_fetching_covers()` | drops the rest of the queue; lookups under way finish; returns progress |
 | `cover_progress()` | `{"running", "stopping", "queued", "working", "finished", "removed", "not_looked_up", "no_cover"}` |
 | `remove_cover(book_id)` | takes the cover off (`cover_url = ""`, `cover_removed = True`); only `fetch_covers(book_id)` brings it back |
@@ -119,10 +119,20 @@ Hidden inside:
   them, so a stopped recheck leaves them as "not looked up". Network
   failures aren't cached so they're retried by the next fetch. Lookups run
   outside the lock.
+- **Blurbs** ride along with covers: one `cover_finder` call returns a
+  `covers.Found(cover_url, blurb)` (a finder may return just a URL string,
+  which means no blurb). `blurb` is `None` (not looked up), `""` (none) or
+  plain text with paragraphs split by blank lines; it's in every book dict, so
+  the result card gets it from `pick`. A book is looked up while its cover
+  *or* blurb is `None`, except that a removed cover (likely the wrong book)
+  holds its blurb back too. A lookup only fills in what's missing: an existing
+  cover is kept, a no-cover book takes a newly found one, a cover removed
+  mid-lookup stays removed. Save files from before blurbs load with `blurb =
+  None`, so the next full fetch adds them.
 - **Cover queue** (`_CoverJob`): `fetch_covers` starts up to `COVER_WORKERS`
   (4) daemon threads that pull book ids off a queue. Each finished book is
   recorded with an outcome (`"found"`, `"none"`, `"failed"`) until the next
-  full fetch starts (a single-book re-fetch replaces just that book's entry). Books removed, or given a cover, while queued are skipped; a
+  full fetch starts (a single-book re-fetch replaces just that book's entry). Books removed, or fully looked up, while queued are skipped; a
   cover removed mid-lookup stays removed. Progress entries are plain dicts
   `{"id", "title", "author", "cover_url", "cover_removed"}` (+ `"outcome"`),
   read live so removals show up. `close()` empties the queue and cancels
@@ -140,14 +150,21 @@ CSV. Handles the BOM, `="…"` ISBN quoting, `Title (Series, #1)` splitting
 for `Library`'s series rules. Raises
 `NotAGoodreadsExport` for any other CSV.
 
-### `covers.py` — cover lookup
+### `covers.py` — cover and blurb lookup
 
-`find_cover_url(title, author, isbn, isbn13) -> str` tries Open Library's
-ISBN covers, then its search API. The ISBN endpoint is rate-limited, so trouble
-there falls through to the search rather than failing. Returns `""` when no
-cover exists and raises `CoverLookupFailed` on network trouble (any `OSError`
-or `http.client` error, including dropped connections). A semaphore limits it
-to 4 concurrent requests.
+`find_book(title, author, isbn, isbn13) -> Found(cover_url, blurb)` is what
+`Library` uses. It searches Open Library by title/author for the best-matching
+work, reads that work's `description` as the blurb, and takes the ISBN cover
+if there is one, else the search result's cover. The blurb is cleaned to plain
+text: markdown emphasis and links removed, reference links dropped, and
+everything from a `----------` line (Open Library's "Also contained in" lists)
+cut off. `find_cover_url(...) -> str` is the cover-only lookup: ISBN covers
+first, then the search. The ISBN endpoint is rate-limited, so trouble there
+falls through to the search rather than failing. Missing covers or blurbs are
+`""`; both functions raise `CoverLookupFailed` on network trouble (any
+`OSError`, `http.client` error or non-404 HTTP error, including dropped
+connections). Each lookup runs on a daemon thread that `cancel_pending()` can
+abandon, and a semaphore limits them to 4 at once.
 
 ### `api.py` — the bridge
 
@@ -187,9 +204,10 @@ Chooses the data file (`BOOK_RANDOMISER_DATA` overrides the default), builds
 ## Main flows
 
 - **Start**: `pywebviewready` → `call("state")` → render.
-- **Spin**: `pick(exclude_id)` → `wheel.spinTo(id)` → result card. "Yay" calls
-  `keep`; "spin again" calls `pick` excluding the current book; "Not now" just
-  closes the card.
+- **Spin**: `pick(exclude_id)` → `wheel.spinTo(id)` → result card (cover,
+  title, series, author, and the blurb in a scrolling box if there is one).
+  "Yay" calls `keep`; "spin again" calls `pick` excluding the current book;
+  "Not now" just closes the card.
 - **Add**: the top-bar **Add a book** button (or the empty wheel's) opens the
   add dialog → `add(title, author)`. The dialog stays open, cleared, for the
   next book.
@@ -197,8 +215,8 @@ Chooses the data file (`BOOK_RANDOMISER_DATA` overrides the default), builds
   (`import_goodreads_text`) → `Library.import_goodreads` → summary dialog.
 - **Covers**: the top-bar **Book covers** button opens the covers dialog and
   refreshes `cover_progress`; nothing is fetched until **Fetch book covers**
-  inside it → `fetch_covers()`; **Check again for the N with no cover** →
-  `fetch_covers(null, true)`. While `progress.running`, the UI polls
+  inside it → `fetch_covers()` (blurbs come in the same lookups); **Check
+  again for the N with no cover** → `fetch_covers(null, true)`. While `progress.running`, the UI polls
   `cover_progress` every 500 ms, renders the queue, and paints covers from
   `finished` as they land; when the run ends it calls `state` once to sync.
   Each list is rebuilt only when its contents change, so buttons in it stay
